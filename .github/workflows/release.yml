@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          check-latest: false
+
+      - name: Build macOS bundle
+        run: |
+          chmod +x scripts/build-macos.sh
+          ./scripts/build-macos.sh
+
+      - name: Sign & Notarize macOS app (Apple Developer ID)
+        if: ${{ secrets.MACOS_SIGN_CERT_P12 != '' && secrets.APPLE_NOTARY_KEY != '' }}
+        env:
+          SIGN_P12_B64: ${{ secrets.MACOS_SIGN_CERT_P12 }}
+          SIGN_P12_PASS: ${{ secrets.MACOS_SIGN_CERT_PASS }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
+          echo "${SIGN_P12_B64}" | base64 --decode > "${RUNNER_TEMP}/cert.p12"
+          security create-keychain -p "temp-pass" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "temp-pass" "${KEYCHAIN_PATH}"
+          security import "${RUNNER_TEMP}/cert.p12" -k "${KEYCHAIN_PATH}" -P "${SIGN_P12_PASS}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "temp-pass" "${KEYCHAIN_PATH}"
+          codesign --deep --force --options runtime --sign "${SIGN_IDENTITY}" build/Velan.app
+          ditto -c -k --keepParent build/Velan.app build/Velan-macos.zip
+          echo "${NOTARY_KEY}" > "${RUNNER_TEMP}/AuthKey.p8"
+          xcrun notarytool submit build/Velan-macos.zip --key "${RUNNER_TEMP}/AuthKey.p8" --key-id "${NOTARY_KEY_ID}" --issuer "${NOTARY_ISSUER}" --wait
+          xcrun stapler staple build/Velan.app
+          ditto -c -k --keepParent build/Velan.app build/Velan-macos-universal.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velan-macos
+          path: build/*.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          check-latest: false
+      - name: Build Windows binary
+        run: |
+          go build -trimpath -ldflags="-s -w -H windowsgui" -o build/windows/Velan.exe .
+          Copy-Item LICENSE build/windows/LICENSE
+          Copy-Item THIRD_PARTY_NOTICES.md build/windows/THIRD_PARTY_NOTICES.md
+          Compress-Archive -Path build/windows/* -DestinationPath build/Velan-windows-amd64.zip
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velan-windows
+          path: build/Velan-windows-amd64.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          check-latest: false
+      - name: Build Linux bundle
+        run: |
+          chmod +x scripts/build-linux.sh
+          ./scripts/build-linux.sh
+          tar -czf build/Velan-linux-amd64.tar.gz -C build/linux .
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: velan-linux
+          path: build/Velan-linux-amd64.tar.gz
+
+  publish:
+    needs: [ build-macos, build-windows, build-linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*
+            LICENSE
+            THIRD_PARTY_NOTICES.md

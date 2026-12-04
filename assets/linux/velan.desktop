@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Velan
+GenericName=Media Hub & Player
+Comment=Pure-Go multi-source media hub and player
+Exec=velan %F
+Icon=velan
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/x-msvideo;video/webm;audio/mpeg;audio/flac;application/x-mpegURL;

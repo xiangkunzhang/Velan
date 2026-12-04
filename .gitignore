@@ -1,0 +1,42 @@
+# Build & packaging outputs
+/build/
+/dist/
+/out/
+/bin/
+/resources/
+*.app
+*.dmg
+*.exe
+*.msi
+*.pkg
+*.zip
+*.tar.gz
+!assets/darwin/*.tar.gz
+
+# Go & MyGo caches
+/.gocache/
+/.gomodcache/
+/.gopath/
+/.mygo/
+*.test
+coverage.out
+coverage.html
+
+# Local runtime data, logs & signing keys
+/data/
+/.signing/
+*.log
+*.p12
+*.cer
+*.key
+.env
+.env.local
+assets/windows/*.dll
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
