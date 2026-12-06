@@ -8,10 +8,19 @@
 
 - **Go 版本与核心依赖**（`go.mod`）：
   - Go `1.27.3`
-  - UI 框架：`github.com/egoist/mygo v0.10.0`（零 WebView / 零 CGO 原生桌面 UI）
+  - UI 框架：`github.com/egoist/mygo v0.11.1`（零 WebView / 零 CGO 原生桌面 UI）
+    - `v0.11.1` 已核实提供本项目要用的能力：`ui.ButtonBase` / `ui.CheckboxBase` /
+      `ui.SegmentedBase` / `ui.TextInputBase` / `ui.DialogBase`、
+      `ui.Element.FocusRing/FocusVisible/Role`、`ui.Painter.FocusRing`、
+      `ui.Context.Vibrancy()`、`mygo.Window.SetVibrancy`、
+      `mygo.VibrancyNone/Sidebar/Popover/Acrylic`（另有 `VibrancyMica`）。
+    - `mygo.WindowOptions` 具备 `Transparent bool`、`BackgroundColor string`（CSS 语法）、
+      `Vibrancy`、`TitleBarStyle`、`TitleBarHeight`。
   - FFI 调用：`github.com/ebitengine/purego v0.11.3`（零 CGO 动态加载 `libmpv` 及系统原生库）
-  - 数据库：`modernc.org/sqlite v1.64.0`（纯 Go 零 CGO SQLite）
+  - 数据库：`modernc.org/sqlite v1.64.0`（纯 Go 编译 CGO SQLite）
   - WebSocket：`github.com/gorilla/websocket v1.5.3`
+  - 材质系统：`internal/acrylic` 是 `mygo-acrylic` skill 资产的拷贝，偏离见
+    `internal/acrylic/README-velan.md`
 - **分层铁律**：
   - `internal/core`、`internal/provider`、`internal/gateway` 严禁 `import github.com/egoist/mygo`，保证领域逻辑可脱离窗口独立单测。
   - 所有 UI 状态严格归属主线程；网络/磁盘/解码放 goroutine，通过 `win.Update(...)` 回到主线程。

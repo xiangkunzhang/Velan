@@ -7,14 +7,19 @@
 ## 1. 当前工作区与仓库状态
 
 - **开源版新仓库本地目录**：`/Users/ekko/Documents/work/gitea/Duanju/github/Velan`
-  - 已完成 `git init -b main`，**尚未关联 GitHub `origin` 远程地址**，也尚未提交首个 commit。
+  - 已完成 `git init -b main`，**尚未关联 GitHub `origin` 远程地址**。
+  - 工作区里有大量**未提交**的改动（2026-12-06 这一轮：仓库拆分、路由常量、
+    孤儿页面收编、亚克力材质落地）。**先读 `docs/STATUS.md`**，那一份记录了
+    现在代码是什么样、哪些事明确没做。
 - **私有版参考仓库目录**：`/Users/ekko/Documents/work/gitea/Duanju/github/Velan-internal`
   - 已同步远程地址为 `git@github.com:xiangkunzhang/Velan-internal.git`，仅供按需检索和迁移合规模块，**不可将 `Velan-internal` 的商业平台代码带入新仓库**。
 - **本地 Go 工具链环境**（macOS）：
   ```bash
   export GOPATH="/Users/ekko/Documents/work/gowork"
-  export PATH="/Users/ekko/Documents/work/gowork/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.3.darwin-amd64/bin:$GOPATH/bin:/usr/bin:/bin"
+  export PATH="/usr/local/opt/go/bin:$GOPATH/bin:/usr/bin:/bin"
   ```
+  - 仓库根的 `go.work` 把主模块和 `cmd/harness` 子模块放在一起；CI 里所有
+    步骤都显式 `GOWORK=off`，单独构建 `cmd/harness`。
 
 ---
 
@@ -31,6 +36,11 @@
    - Phase 1 桌面三端（V1.0） -> Phase 2 手机双端（V1.1） -> Phase 3 客厅大屏双端（V1.2）及推广节奏。
 4. **`docs/INTERNAL_REFERENCE.md`**（`Velan-internal` 资产复用对照表）
    - 精确列出可直接复用（`engine/mpv`、`engine/surface`、`danmaku`、`provider/local`、`provider/mediaserver/jfemby`、`provider/iptv`、`infra/*`、`scripts/`、`assets/`）、需重构（`gateway` 进程内化、`app/*` UI 重写）以及严禁迁移（`provider/online/*`、`provider/live/*`、`app_device.json`）的目录清单与历史踩坑记录。
+5. **`docs/STATUS.md`**（**当前状态的唯一权威**，2026-12-06 起）
+   - 这一轮做了什么、视觉上变了什么、**哪些事明确没做**（网关没接播放、跨源
+     failover 没做、Linux 材质没实机验证、扩展中心还是占位）。
+6. **`docs/EXTENSION_RESEARCH.md`**（「扩展」模块选型结论）
+   - 声明式规则包优先、WASM 计算组件次之；Lua / JS 解释器方案被否。
 
 ---
 
