@@ -314,3 +314,40 @@ func TestOnlineLibAndCmdBarSearchHeadless(t *testing.T) {	dir := t.TempDir()
 	}
 }
 
+// TestSaveBookmarksPersistsSettings checks that the file browser's pinned
+// directories land in the persisted settings.
+func TestSaveBookmarksPersistsSettings(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+
+	a.saveBookmarks([]string{"/movies", "/shows"})
+	if len(a.settings.Bookmarks) != 2 {
+		t.Fatalf("settings.Bookmarks = %v, want 2 entries", a.settings.Bookmarks)
+	}
+	if a.settings.Bookmarks[0] != "/movies" || a.settings.Bookmarks[1] != "/shows" {
+		t.Fatalf("settings.Bookmarks = %v, want [/movies /shows]", a.settings.Bookmarks)
+	}
+}
+
+// TestConvertFolderToLibPrefillsLibraryDialog checks that "转为本地媒体库"
+// hands the current directory to the local library dialog.
+func TestConvertFolderToLibPrefillsLibraryDialog(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+
+	a.convertFolderToLib("/media/films")
+	if !a.localLibState.AddOpen {
+		t.Fatal("the local library dialog must open")
+	}
+	if a.localLibState.AddPath != "/media/films" {
+		t.Fatalf("AddPath = %q, want /media/films", a.localLibState.AddPath)
+	}
+	if a.localLibState.AddName != "films" {
+		t.Fatalf("AddName = %q, want films", a.localLibState.AddName)
+	}
+	if a.router.Path() != RouteLocalLib {
+		t.Fatalf("path = %q, want %q", a.router.Path(), RouteLocalLib)
+	}
+}

@@ -317,6 +317,7 @@ func NewApp(version, dataDir, cacheDir string, logger *logx.Logger) *App {
 		seriesProfile: player.NewVODSeriesProfile(),
 		iptvProfile:   player.NewIPTVProfile(),
 	}
+	a.fileBrowser.Bookmarks = append([]string(nil), cfg.Bookmarks...)
 	a.diskCache = cache.NewDiskManager(cacheDir)
 	a.detailCache = cache.NewMemLRU[string, detailCacheEntry](50, 15*time.Minute)
 	a.epCommentsCache = cache.NewMemLRU[string, core.ReviewPage](30, 5*time.Minute)
@@ -632,6 +633,8 @@ func (a *App) rightPaneContent(c *ui.Context, pal theme.Palette, path string, si
 					OnOpenFolderDialog: a.openFolderDialog,
 					OnNavigateDir:      a.loadFolder,
 					OnPlayFile:         a.playLocalItem,
+					OnSaveBookmarks:    a.saveBookmarks,
+					OnConvertToLib:     a.convertFolderToLib,
 				})
 			case r.Match(RouteFavorites):
 				r.Title("收藏")
@@ -1511,6 +1514,7 @@ func (a *App) loadFolder(dir string) {
 	a.fileBrowser.Err = ""
 	if dir != "" {
 		a.fileBrowser.CurrentDir = dir
+		a.fileBrowser.PathInput = dir
 		a.settings.LastFolder = dir
 		a.settingsStore.Put(a.settings)
 	}
@@ -1551,10 +1555,37 @@ func (a *App) loadFolder(dir string) {
 					} else {
 						a.fileBrowser.CurrentDir = homeDir
 					}
+					a.fileBrowser.PathInput = a.fileBrowser.CurrentDir
 				}
 			}
 		})
 	})
+}
+
+// saveBookmarks persists the pinned directories of the file browser.
+func (a *App) saveBookmarks(bookmarks []string) {
+	a.settings.Bookmarks = append([]string(nil), bookmarks...)
+	a.settingsStore.Put(a.settings)
+}
+
+// convertFolderToLib opens the local media library dialog with the given
+// directory prefilled, so the user only has to confirm the scan.
+func (a *App) convertFolderToLib(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	name := filepath.Base(dir)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "本地媒体库"
+	}
+	a.localLibState.AddOpen = true
+	a.localLibState.AddPath = dir
+	a.localLibState.AddName = name
+	if a.localLibState.AddType == "" {
+		a.localLibState.AddType = "movies"
+	}
+	a.router.Push(RouteLocalLib)
 }
 
 func (a *App) openFileDialog() {
