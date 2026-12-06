@@ -1,345 +1,273 @@
-// Package player implements Velan's immersive video/live playback stage,
-// 2.5s auto-hiding HUD, 2px bottom progress line, subtitle-safe danmaku
-// overlay, hot source switching, and single/multi/mini-top window modes.
+// Package player implements the shared PlayerStage and mode-specific PlayerProfile slots.
 package player
 
 import (
-	"fmt"
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xiangkunzhang/Velan/internal/app/theme"
+	"github.com/xiangkunzhang/Velan/internal/core"
+	"github.com/xiangkunzhang/Velan/internal/danmaku"
+	"github.com/xiangkunzhang/Velan/internal/engine/mpv"
+	"github.com/xiangkunzhang/Velan/internal/engine/surface"
 )
-
-// HUDIdleTimeout is the inactivity duration before hiding player controls.
-const HUDIdleTimeout = 2500 * time.Millisecond
-
-// HostMode selects how the player stage is hosted.
-type HostMode uint8
 
 const (
-	HostEmbedded HostMode = iota
-	HostStandalone
-	HostMiniTop
+	controlsHideDelay = 2500 * time.Millisecond
+	doubleClickDelay  = 240 * time.Millisecond
 )
 
-// SourceOption represents one selectable playback source for the current item.
-type SourceOption struct {
-	SourceID string
-	Label    string
-	URL      string
-	Headers  map[string]string
+// PlayerViewState holds main-thread UI state and callbacks shared between PlayerStage and Profiles.
+type PlayerViewState struct {
+	Session              *core.PlaybackSession
+	Snap                 mpv.Snapshot
+	Seeking              bool
+	SeekTarget           float64
+	AspectRatio          string // auto | 16:9 | 4:3 | fill
+	AlwaysOnTop          bool
+	Fullscreen           bool
+	WindowMode           string // "single" | "multi"
+	IsMini               bool
+	PlayMode             string // "" (order) | "loop_all" | "loop_one" | "shuffle"
+	Shortcuts            map[string]string
+	DrawerOpen           bool
+	ActiveMenu           string // "" | "audio" | "sub" | "aspect"
+	DrawerList           ui.ListState
+	LastActivity         time.Time
+	OSDMessage           string
+	OSDUntil             time.Time
+	PointerInside        bool
+	LastPointerX         float32
+	LastPointerY         float32
+	BufferingSince       time.Time
+	pendingSingleClickAt time.Time
+	lastDoubleClickAt    time.Time
+
+	DanmakuSched *danmaku.Scheduler
+	DanmakuRend  *danmaku.Renderer
+	DanmakuCfg   danmaku.Config
+	SnapAt       time.Time
+	Lyrics       []LyricLine
+
+	OnBack             func()
+	OnGoHome           func()
+	OnTogglePlay       func()
+	OnSeek             func(sec float64)
+	OnSeekRel          func(delta float64)
+	OnVolume           func(vol float64)
+	OnToggleMute       func()
+	OnSpeed            func(speed float64)
+	OnNext             func()
+	OnPrev             func()
+	OnCyclePlayMode    func()
+	OnJumpQueue        func(idx int)
+	OnSelectTrack      func(typ string, id int64)
+	OnCycleSub         func()
+	OnCycleAudio       func()
+	OnAspect           func(ratio string)
+	OnScreenshot       func()
+	OnToggleFullscreen func()
+	OnTogglePin        func()
+	OnToggleWindowMode func()
+	OnToggleMini       func()
+	OnCloseMini        func()
+	OnToggleDanmaku    func()
+	OnDanmakuChanged   func()
+	OnLoadDanmakuFile  func()
+	OnLoadSubtitleFile func()
+	OnRetry            func()
 }
 
-// StageActions wires player stage controls back to the app shell / engine.
-type StageActions struct {
-	OnBack          func()
-	OnTogglePlay    func()
-	OnPrevEpisode   func()
-	OnNextEpisode   func()
-	OnSeekRatio     func(ratio float64)
-	OnCycleSpeed    func()
-	OnToggleMute    func()
-	OnToggleDanmaku func()
-	OnSwitchSource  func(idx int, opt SourceOption)
-	OnSetHostMode   func(mode HostMode)
-	OnToggleFull    func()
-	OnUserActivity  func()
+// PlayerProfile supplies mode-specific UI slots and shortcuts to PlayerStage.
+type PlayerProfile interface {
+	ID() string
+	DrawerWidth() float32
+	TopBar(c *ui.Context, st *PlayerViewState)
+	BottomBar(c *ui.Context, st *PlayerViewState)
+	SideOrOverlay(c *ui.Context, st *PlayerViewState)
+	BindShortcuts(c *ui.Context, st *PlayerViewState)
 }
 
-// StageState holds the UI-thread playback stage state.
-type StageState struct {
-	Title        string
-	EpisodeIndex int
-	EpisodeTitle string
-	Live         bool
-
-	Playing bool
-	Paused  bool
-	PosSec  float64
-	DurSec  float64
-	Speed   float64
-	Muted   bool
-
-	// Epoch & EOFHandledEpoch prevent stale EOF callbacks from double-advancing episodes.
-	Epoch           uint64
-	EOFHandledEpoch uint64
-
-	LastActivity        time.Time
-	DanmakuEnabled      bool
-	DanmakuSubtitleSafe bool
-
-	Sources         []SourceOption
-	ActiveSourceIdx int
-	HostMode        HostMode
-	Fullscreen      bool
+func (st *PlayerViewState) Touch(now time.Time) {
+	st.LastActivity = now
 }
 
-// NewStageState initializes a StageState with Milestone 5 defaults.
-func NewStageState() StageState {
-	return StageState{
-		Speed:               1.0,
-		DanmakuEnabled:      true,
-		DanmakuSubtitleSafe: true,
-		LastActivity:        time.Now(),
-	}
+func (st *PlayerViewState) ShowOSD(now time.Time, msg string) {
+	st.OSDMessage = msg
+	st.OSDUntil = now.Add(2 * time.Second)
 }
 
-// TouchActivity resets the 2.5s HUD auto-hide timer.
-func (s *StageState) TouchActivity(now time.Time) {
-	s.LastActivity = now
-}
-
-// HUDVisible reports whether the player HUD should be shown at now.
-func (s *StageState) HUDVisible(now time.Time) bool {
-	if s.Paused || !s.Playing {
+func (st *PlayerViewState) ChromeVisible(now time.Time) bool {
+	if st.Snap.Paused || st.ActiveMenu != "" || st.Seeking {
 		return true
 	}
-	if s.LastActivity.IsZero() {
+	if st.Session != nil && (st.Session.Phase == core.PhaseResolving || st.Session.Phase == core.PhaseLoading || st.Session.Phase == core.PhaseRecovering || st.Session.Phase == core.PhaseFailed) {
 		return true
 	}
-	return now.Sub(s.LastActivity) < HUDIdleTimeout
+	if st.LastActivity.IsZero() {
+		return true
+	}
+	return now.Sub(st.LastActivity) < controlsHideDelay
 }
 
-// ShouldAdvanceOnEOF deduplicates EOF auto-advance using monotonic Epoch.
-func (s *StageState) ShouldAdvanceOnEOF(snapEpoch uint64) bool {
-	if snapEpoch == 0 || snapEpoch != s.Epoch || snapEpoch == s.EOFHandledEpoch {
-		return false
+// Stage renders the shared video canvas, status overlays, OSD, and delegates chrome slots to prof.
+func Stage(c *ui.Context, st *PlayerViewState, prof PlayerProfile, surf surface.VideoSurface, sideOffset float32) {
+	now := c.Now()
+	if !st.pendingSingleClickAt.IsZero() {
+		if elapsed := now.Sub(st.pendingSingleClickAt); elapsed >= doubleClickDelay {
+			st.pendingSingleClickAt = time.Time{}
+			if st.OnTogglePlay != nil {
+				st.OnTogglePlay()
+			}
+		} else {
+			c.After(doubleClickDelay - elapsed)
+		}
 	}
-	s.EOFHandledEpoch = snapEpoch
-	return true
-}
-
-// EffectiveDanmakuArea caps vertical danmaku area to 0.85 when subtitle-safe
-// mode is enabled (protecting the bottom 15% subtitle zone).
-func (s *StageState) EffectiveDanmakuArea(configured float64) float64 {
-	if configured <= 0 || configured > 1 {
-		configured = 0.85
+	winW, winH := c.Size()
+	drawerW := float32(0)
+	if st.DrawerOpen {
+		drawerW = prof.DrawerWidth()
 	}
-	if s.DanmakuSubtitleSafe && configured > 0.85 {
-		return 0.85
-	}
-	return configured
-}
-
-// ProgressRatio returns clamped [0, 1] playback progress.
-func (s *StageState) ProgressRatio() float64 {
-	if s.DurSec <= 0 || s.PosSec <= 0 {
-		return 0
-	}
-	r := s.PosSec / s.DurSec
-	if r > 1 {
-		return 1
-	}
-	return r
-}
-
-// FormatClock formats seconds as MM:SS or HH:MM:SS for tabular-nums display.
-func FormatClock(sec float64) string {
-	if sec < 0 {
-		sec = 0
-	}
-	total := int(sec)
-	h := total / 3600
-	m := (total % 3600) / 60
-	s := total % 60
-	if h > 0 {
-		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
-	}
-	return fmt.Sprintf("%02d:%02d", m, s)
-}
-
-// View renders the immersive player stage, danmaku safe-zone indicator,
-// auto-hiding HUD, and 2px bottom progress line.
-func View(c *ui.Context, pal theme.Palette, st *StageState, act StageActions) {
-	hudOn := st.HUDVisible(c.Now())
-	if st.Speed <= 0 {
-		st.Speed = 1.0
+	videoW := max(1, winW-sideOffset-drawerW)
+	if surf != nil {
+		surf.SetBounds(ui.Rect{X: sideOffset, Y: 0, W: videoW, H: winH}, float64(winH))
+		surf.Show(true)
 	}
 
-	root := ui.Box(c).Fill().Background(ui.RGB(6, 8, 12)).Children(func() {
-		// Video + Danmaku stage area
-		ui.Box(c).Fill().Children(func() {
-			// Center stage placeholder / playback status when no native surface is attached
-			ui.Box(c).Fill().Center().Gap(8).Children(func() {
-				title := st.Title
-				if title == "" {
-					title = "Velan 沉浸播放舞台"
+	chrome := st.ChromeVisible(now)
+	if chrome && !st.Snap.Paused && st.ActiveMenu == "" {
+		rem := controlsHideDelay - now.Sub(st.LastActivity)
+		if rem > 0 {
+			c.After(rem)
+		}
+	}
+
+	ui.Row(c).Fill().Children(func() {
+		// Video viewport wrapper: tracks pointer activity across both video canvas and chrome bars,
+		// while keeping TopBar/BottomBar as siblings of player-canvas so bar clicks never bubble to canvas.
+		viewport := ui.Box(c.Key("player-viewport")).Grow(1).FillHeight().Background(ui.Transparent)
+		if px, py, ok := viewport.PointerPosition(); ok {
+			st.PointerInside = true
+			inHotzone := py <= 58 || py >= winH-98
+			moved := math.Abs(float64(px-st.LastPointerX)) >= 2 || math.Abs(float64(py-st.LastPointerY)) >= 2
+			if moved || inHotzone {
+				st.LastPointerX, st.LastPointerY = px, py
+				st.Touch(now)
+			}
+		} else {
+			st.PointerInside = false
+		}
+
+		viewport.Children(func() {
+			canvas := ui.Box(c.Key("player-canvas")).Absolute().Fill().Background(ui.Transparent)
+			if canvas.DoubleClicked() {
+				st.pendingSingleClickAt = time.Time{}
+				st.lastDoubleClickAt = now
+				st.Touch(now)
+				if st.OnToggleFullscreen != nil {
+					st.OnToggleFullscreen()
 				}
-				ui.Text(c, title).FontSize(18).FontWeight(600).TextColor(theme.White())
-				if st.EpisodeTitle != "" {
-					ui.Text(c, st.EpisodeTitle).FontSize(13).TextColor(pal.TextMuted)
+			} else if canvas.Clicked() {
+				st.Touch(now)
+				if st.ActiveMenu != "" {
+					st.ActiveMenu = ""
+				} else if !st.lastDoubleClickAt.IsZero() && now.Sub(st.lastDoubleClickAt) < doubleClickDelay {
+					// Ignore the PointerUp click that completes a double-click (DoubleClicked fires on PointerDown).
+				} else if st.OnTogglePlay != nil {
+					st.pendingSingleClickAt = now
+					c.After(doubleClickDelay)
 				}
-				if st.DanmakuEnabled {
-					safeTag := "弹幕开启 · 底部 15% 防挡字幕区已启用"
-					if !st.DanmakuSubtitleSafe {
-						safeTag = "弹幕开启"
+			}
+
+			canvas.Children(func() {
+				if bs, ok := surf.(surface.BitmapSurface); ok {
+					ui.Box(c.Key("video-bitmap-layer")).Absolute().Fill().PassThrough().Background(ui.Hex("#000000")).Children(func() {
+						if bmp := bs.Bitmap(); bmp != nil {
+							ui.Image(c, bmp).Fill().Fit(ui.Contain)
+						}
+					})
+				}
+
+				// Native 2x danmaku layer strictly clipped to videoContentRect
+				if st.DanmakuSched != nil && st.DanmakuRend != nil && st.DanmakuCfg.Enabled {
+					posSec := st.Snap.Position
+					if !st.Snap.Paused && !st.SnapAt.IsZero() && st.Snap.Loaded {
+						spd := st.Snap.Speed
+						if spd <= 0 {
+							spd = 1
+						}
+						posSec += now.Sub(st.SnapAt).Seconds() * spd
 					}
-					ui.Text(c, safeTag).FontSize(11).TextColor(pal.Accent)
+					if !st.Snap.Paused {
+						vr := danmaku.VideoContentRect(ui.Rect{W: videoW, H: winH}, st.Snap.VideoWidth, st.Snap.VideoHeight, st.AspectRatio)
+						st.DanmakuSched.Step(posSec, vr.W, vr.H, st.DanmakuCfg, st.DanmakuRend.MakeSprite)
+					}
+					if len(st.DanmakuSched.Active) > 0 && !st.Snap.Paused {
+						c.Invalidate()
+					}
+					ui.Box(c.Key("danmaku-layer")).Absolute().Fill().PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+						vr := danmaku.VideoContentRect(r, st.Snap.VideoWidth, st.Snap.VideoHeight, st.AspectRatio)
+						danmaku.Draw(p, vr, st.DanmakuSched, posSec, st.DanmakuCfg)
+					})
+				}
+
+				// Phase overlays: Loading / Buffering / Failed
+				if st.Session != nil {
+					switch st.Session.Phase {
+					case core.PhaseResolving, core.PhaseLoading:
+						ui.Column(c).Absolute().Fill().Center().Background(ui.Hex("#0B101B")).Children(func() {
+							theme.BrandLoader(c, 84, "正在准备播放…", ui.RGBA(255, 255, 255, 0.85), true)
+						})
+					case core.PhaseRecovering:
+						ui.Column(c).Absolute().Fill().Center().PassThrough().Children(func() {
+							ui.Box(c).Padding(14, 22).Radius(14).Background(ui.RGBA(10, 14, 22, 0.72)).Children(func() {
+								theme.BrandLoader(c, 58, "连接断开，正在重连…", ui.RGBA(255, 255, 255, 0.90), true)
+							})
+						})
+					case core.PhaseBuffering:
+						if !st.BufferingSince.IsZero() && now.Sub(st.BufferingSince) < 250*time.Millisecond {
+							c.After(250*time.Millisecond - now.Sub(st.BufferingSince))
+						} else {
+							ui.Column(c).Absolute().Fill().Center().PassThrough().Children(func() {
+								ui.Box(c).Padding(14, 22).Radius(14).Background(ui.RGBA(10, 14, 22, 0.62)).Children(func() {
+									theme.BrandLoader(c, 58, "正在缓冲…", ui.RGBA(255, 255, 255, 0.88), true)
+								})
+							})
+						}
+					case core.PhaseFailed:
+						ui.Column(c).Absolute().Fill().Center().Gap(10).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
+							ui.Text(c, "播放失败").FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255))
+							if st.Session.LastError != "" {
+								ui.Text(c, st.Session.LastError).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.7)).MaxWidth(420).TextAlign(ui.Center)
+							}
+							if ui.PrimaryButton(c.Key("player-retry"), "重试").Clicked() && st.OnRetry != nil {
+								st.OnRetry()
+							}
+						})
+					}
+				}
+
+				// OSD Pill
+				if st.OSDMessage != "" && now.Before(st.OSDUntil) {
+					c.After(st.OSDUntil.Sub(now))
+					ui.Row(c).Absolute().Top(58).Left(24).Padding(6, 12).Radius(8).
+						Background(ui.RGBA(12, 14, 18, 0.78)).PassThrough().Children(func() {
+						ui.Text(c, st.OSDMessage).FontSize(12.5).FontWeight(500).TextColor(ui.RGB(255, 255, 255))
+					})
 				}
 			})
 
-			if hudOn {
-				renderTopHUD(c, pal, st, act)
-				renderBottomHUD(c, pal, st, act)
-			} else if !st.Live {
-				// Minimal 2px bottom progress line when HUD is auto-hidden after 2.5s
-				renderThinProgressLine(c, pal, st.ProgressRatio())
+			if chrome {
+				prof.TopBar(c, st)
+				prof.BottomBar(c, st)
 			}
 		})
+
+		if st.DrawerOpen {
+			prof.SideOrOverlay(c, st)
+		}
 	})
-	if root.Clicked() && act.OnUserActivity != nil {
-		act.OnUserActivity()
-	}
-}
 
-func renderTopHUD(c *ui.Context, pal theme.Palette, st *StageState, act StageActions) {
-	ui.Row(c).
-		Absolute().Top(0).Left(0).Right(0).
-		Height(52).Padding(0, 16).
-		Background(pal.BgOverlay).
-		AlignItems(ui.Center).Gap(10).
-		Children(func() {
-			if ui.Button(c.Key("pl-back"), "返回").
-				Height(28).Padding(0, 10).Radius(6).
-				Background(pal.Surface).TextColor(pal.Text).FontSize(12).Clicked() && act.OnBack != nil {
-				act.OnBack()
-			}
-			ui.Text(c, st.Title).FontSize(14).FontWeight(600).TextColor(theme.White()).MaxLines(1)
-			ui.Box(c).Grow(1)
-
-			// Hot source switcher pills
-			for idx, opt := range st.Sources {
-				bg := pal.Surface
-				fg := pal.TextBody
-				if idx == st.ActiveSourceIdx {
-					bg = pal.Accent
-					fg = pal.AccentText
-				}
-				if ui.Button(c.Key("pl-src-"+opt.SourceID), opt.Label).
-					Height(26).Padding(0, 10).Radius(6).
-					Background(bg).TextColor(fg).FontSize(11.5).Clicked() && act.OnSwitchSource != nil {
-					act.OnSwitchSource(idx, opt)
-				}
-			}
-
-			// Single / Multi-window / Always-on-top mini-window controls
-			modeLabel := "独立窗"
-			nextMode := HostStandalone
-			if st.HostMode == HostStandalone {
-				modeLabel = "嵌入窗"
-				nextMode = HostEmbedded
-			}
-			if ui.Button(c.Key("pl-winmode"), modeLabel).
-				Height(26).Padding(0, 10).Radius(6).
-				Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnSetHostMode != nil {
-				act.OnSetHostMode(nextMode)
-			}
-
-			miniBg := pal.Surface
-			miniFg := pal.TextBody
-			if st.HostMode == HostMiniTop {
-				miniBg = pal.SelectedChip
-				miniFg = pal.Accent
-			}
-			if ui.Button(c.Key("pl-minitop"), "置顶小窗").
-				Height(26).Padding(0, 10).Radius(6).
-				Background(miniBg).TextColor(miniFg).FontSize(11.5).Clicked() && act.OnSetHostMode != nil {
-				if st.HostMode == HostMiniTop {
-					act.OnSetHostMode(HostEmbedded)
-				} else {
-					act.OnSetHostMode(HostMiniTop)
-				}
-			}
-		})
-}
-
-func renderBottomHUD(c *ui.Context, pal theme.Palette, st *StageState, act StageActions) {
-	ui.Box(c).
-		Absolute().Bottom(0).Left(0).Right(0).
-		Padding(10, 16, 12, 16).
-		Background(pal.BgOverlay).
-		Gap(8).
-		Children(func() {
-			if !st.Live {
-				renderThinProgressLine(c, pal, st.ProgressRatio())
-			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				playLabel := "暂停"
-				if st.Paused || !st.Playing {
-					playLabel = "播放"
-				}
-				if ui.Button(c.Key("pl-play"), playLabel).
-					Height(28).Padding(0, 12).Radius(6).
-					Background(pal.Accent).TextColor(pal.AccentText).FontSize(12).Clicked() && act.OnTogglePlay != nil {
-					act.OnTogglePlay()
-				}
-				if ui.Button(c.Key("pl-prev"), "上一集").
-					Height(26).Padding(0, 8).Radius(6).
-					Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnPrevEpisode != nil {
-					act.OnPrevEpisode()
-				}
-				if ui.Button(c.Key("pl-next"), "下一集").
-					Height(26).Padding(0, 8).Radius(6).
-					Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnNextEpisode != nil {
-					act.OnNextEpisode()
-				}
-
-				if !st.Live {
-					timeText := FormatClock(st.PosSec) + " / " + FormatClock(st.DurSec)
-					ui.Text(c, timeText).FontSize(12).TextColor(pal.TextBody)
-				} else {
-					ui.Text(c, "LIVE").FontSize(11.5).FontWeight(600).TextColor(pal.StatusOnline)
-				}
-
-				ui.Box(c).Grow(1)
-
-				dmBg := pal.Surface
-				dmFg := pal.TextBody
-				if st.DanmakuEnabled {
-					dmBg = pal.SelectedChip
-					dmFg = pal.Accent
-				}
-				if ui.Button(c.Key("pl-dm"), "弹幕").
-					Height(26).Padding(0, 10).Radius(6).
-					Background(dmBg).TextColor(dmFg).FontSize(11.5).Clicked() && act.OnToggleDanmaku != nil {
-					act.OnToggleDanmaku()
-				}
-
-				if ui.Button(c.Key("pl-speed"), fmt.Sprintf("%.2gx", st.Speed)).
-					Height(26).Padding(0, 10).Radius(6).
-					Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnCycleSpeed != nil {
-					act.OnCycleSpeed()
-				}
-
-				muteLabel := "静音"
-				if st.Muted {
-					muteLabel = "取消静音"
-				}
-				if ui.Button(c.Key("pl-mute"), muteLabel).
-					Height(26).Padding(0, 10).Radius(6).
-					Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnToggleMute != nil {
-					act.OnToggleMute()
-				}
-
-				if ui.Button(c.Key("pl-full"), "全屏").
-					Height(26).Padding(0, 10).Radius(6).
-					Background(pal.Surface).TextColor(pal.TextBody).FontSize(11.5).Clicked() && act.OnToggleFull != nil {
-					act.OnToggleFull()
-				}
-			})
-		})
-}
-
-func renderThinProgressLine(c *ui.Context, pal theme.Palette, ratio float64) {
-	pct := float32(ratio * 100)
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	ui.Box(c).Absolute().Bottom(0).Left(0).Right(0).Height(2).Background(ui.RGBA(255, 255, 255, 36)).Children(func() {
-		ui.Box(c).Height(2).WidthPercent(pct).Background(pal.Accent)
-	})
+	prof.BindShortcuts(c, st)
 }

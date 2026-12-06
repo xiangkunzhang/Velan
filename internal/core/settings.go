@@ -10,6 +10,8 @@ type Settings struct {
 	Hwdec         string            `json:"hwdec"`       // auto-safe | no
 	LastFolder    string            `json:"lastFolder,omitempty"`
 	Shortcuts     map[string]string `json:"shortcuts,omitempty"`
+	// Bookmarks are the pinned local directories of the file browser.
+	Bookmarks []string `json:"bookmarks,omitempty"`
 
 	DanmakuEnabled  bool     `json:"danmakuEnabled"`
 	DanmakuFontSize float64  `json:"danmakuFontSize"`
@@ -24,6 +26,12 @@ type Settings struct {
 	PreventSleep             *bool             `json:"preventSleep,omitempty"`     // nil => true
 	ThemeMode                string            `json:"themeMode,omitempty"`        // "system" | "light" | "dark"
 	ThemeName                string            `json:"themeName,omitempty"`        // future extensible theme preset name
+
+	// AcrylicOpacity is the opacity of the working card, 0.30 to 1.00.
+	// Zero means "not set yet" and falls back to the acrylic default.
+	AcrylicOpacity float64 `json:"acrylicOpacity,omitempty"`
+	// AcrylicBlur is the material tier: "none" | "subtle" | "medium" | "deep".
+	AcrylicBlur string `json:"acrylicBlur,omitempty"`
 }
 
 // AllowPreventSleep returns whether sleep prevention during active playback is enabled (defaults to true).
@@ -42,13 +50,13 @@ func (s Settings) WindowMode() string {
 	return "single"
 }
 
-// NormalizedThemeMode returns "light", "dark", or "system" (default).
+// NormalizedThemeMode returns "light", "dark" (default), or "system".
 func (s Settings) NormalizedThemeMode() string {
 	switch s.ThemeMode {
 	case "light", "dark", "system":
 		return s.ThemeMode
 	default:
-		return "system"
+		return "dark"
 	}
 }
 
@@ -67,7 +75,9 @@ func DefaultSettings() Settings {
 		DanmakuSpeed:     1.0,
 		DanmakuArea:      0.50,
 		PlayerWindowMode: "single",
-		ThemeMode:        "system",
+		ThemeMode:        "dark",
 		ThemeName:        "default",
+		AcrylicOpacity:   0.80,
+		AcrylicBlur:      "subtle",
 	}
 }

@@ -12,19 +12,24 @@ import (
 )
 
 // Route paths for all top-level and secondary pages.
+//
+// These must stay in sync with the router switch in app.go: a route that is
+// declared here but never matched by the router renders an empty page.
 const (
-	RouteHome      = "/home"
-	RouteHistory   = "/history"
-	RouteFavorites = "/favorites"
-	RouteFolder    = "/folder"
-	RouteLocalLib  = "/locallib"
-	RouteOnlineLib = "/onlinelib"
-	RouteIPTV      = "/iptv"
-	RouteExtension = "/extension"
-	RouteSearch    = "/search"
-	RouteDetail    = "/detail"
-	RoutePlayer    = "/player"
-	RouteSettings  = "/settings"
+	RouteHome       = "/home"
+	RouteHistory    = "/history"
+	RouteFavorites  = "/favorites"
+	RouteFolder     = "/local"
+	RouteLocalLib   = "/local-lib"
+	RouteOnlineLib  = "/online-lib"
+	RouteIPTV       = "/iptv"
+	RouteExtension  = "/extensions"
+	RouteSearch     = "/search"
+	RouteDetail     = "/detail"
+	RoutePlayer     = "/play"
+	RouteViewer     = "/image"
+	RouteSettings   = "/settings"
+	RouteMediaServer = "/ms"
 )
 
 // NavItem represents a single entry in the left navigation rail.
@@ -61,7 +66,7 @@ func SidebarGroups() []NavGroup {
 		{
 			Title: "网络与流媒体",
 			Items: []NavItem{
-				{Route: RouteOnlineLib, Label: "在线媒体库", Icon: theme.IconServer},
+				{Route: RouteOnlineLib, Label: "在线媒体库", Icon: theme.IconGlobe},
 				{Route: RouteIPTV, Label: "IPTV", Icon: theme.IconTV},
 			},
 		},

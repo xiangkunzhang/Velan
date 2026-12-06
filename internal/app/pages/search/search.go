@@ -41,7 +41,7 @@ func View(c *ui.Context, pal theme.Palette, st *State, act Actions) {
 
 		ui.Scroll(c).Grow(1).FillWidth().Gap(12).Children(func() {
 			if len(st.Works) == 0 && !st.Loading {
-				ui.Box(c).FillWidth().Padding(32, 24).Radius(theme.CardRadius).Background(pal.Surface).Center().Children(func() {
+				ui.Box(c).FillWidth().Padding(32, 24).Radius(theme.CardRadius).Center().Children(func() {
 					ui.Text(c, "输入关键词后按回车，跨所有本地库、在线媒体库与 IPTV 聚合检索并归并同名作品。").
 						FontSize(13).TextColor(pal.TextMuted)
 				})
@@ -60,12 +60,11 @@ func renderWorkCard(c *ui.Context, pal theme.Palette, idx int, work core.Aggrega
 		FillWidth().
 		Padding(16, 16).
 		Radius(theme.CardRadius).
-		Background(pal.Surface).
 		Border(1, pal.Border).
 		Gap(10).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Box(c).Size(44, 66).Radius(6).Background(pal.SurfaceHover).Center().Children(func() {
+				ui.Box(c).Size(44, 66).Radius(6).Background(pal.WashHover).Center().Children(func() {
 					ui.Icon(c, theme.IconFilm).Size(18, 18).TextColor(pal.Accent)
 				})
 				ui.Box(c).Grow(1).Gap(4).Children(func() {
@@ -76,9 +75,8 @@ func renderWorkCard(c *ui.Context, pal theme.Palette, idx int, work core.Aggrega
 						ui.Text(c, fmt.Sprintf("命中 %d 个可用来源", len(work.Hits))).FontSize(12).TextColor(pal.TextMuted)
 					}
 				})
-				if ui.Button(c.Key(fmt.Sprintf("srch-det-%d", idx)), "详情选集").
-					Height(28).Padding(0, 12).Radius(6).
-					Background(pal.SurfaceHover).TextColor(pal.TextBody).FontSize(12).Clicked() && act.OnOpenDetail != nil {
+				if theme.SecondaryButton(c, fmt.Sprintf("srch-det-%d", idx), pal, nil, "详情选集") &&
+					act.OnOpenDetail != nil {
 					act.OnOpenDetail(work, 0)
 				}
 			})
@@ -90,9 +88,8 @@ func renderWorkCard(c *ui.Context, pal theme.Palette, idx int, work core.Aggrega
 					if badge == "" {
 						badge = hit.SourceName
 					}
-					if ui.Button(c.Key(fmt.Sprintf("srch-hit-%d-%d-%s", idx, hi, hit.SourceID)), badge).
-						Height(26).Padding(0, 10).Radius(6).
-						Background(pal.SelectedChip).TextColor(pal.Accent).FontSize(11.5).Clicked() && act.OnPlayHit != nil {
+					if theme.ChoiceButton(c, fmt.Sprintf("srch-hit-%d-%d-%s", idx, hi, hit.SourceID), pal, badge, true) &&
+						act.OnPlayHit != nil {
 						act.OnPlayHit(work, hit)
 					}
 				}
