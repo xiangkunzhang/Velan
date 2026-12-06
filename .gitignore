@@ -21,6 +21,15 @@
 *.test
 coverage.out
 coverage.html
+/go.work.sum
+
+# Local build artifacts
+/harness
+/cmd/harness/harness
+/cmd/harness/harness.exe
+
+# Kilo session plans (tool state, not source)
+/.kilo/plans/
 
 # Local runtime data, logs & signing keys
 /data/
