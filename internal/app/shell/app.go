@@ -10,13 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/xiangkunzhang/Velan/internal/acrylic"
 	"github.com/xiangkunzhang/Velan/internal/app/pages/detail"
 	"github.com/xiangkunzhang/Velan/internal/app/pages/extension"
 	"github.com/xiangkunzhang/Velan/internal/app/pages/history"
@@ -111,6 +111,7 @@ type App struct {
 	section        string
 	lastBrowsePath string
 	sideShown      float32
+	appliedBlur    acrylic.Blur
 	historyState   history.State
 	viewerState    viewer.State
 	viewerGen      int64
@@ -223,20 +224,20 @@ func Run(version string, initialFiles []string) error {
 	mygo.App.WhenReady(func() {
 		a.applyThemeMode()
 		a.installMenu()
-		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Velan",
-			Width:           1180,
-			Height:          740,
-			MinWidth:        960,
-			MinHeight:       600,
-			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  theme.TitleBarHeight,
-			Transparent:     runtime.GOOS == "windows",
-			Vibrancy:        mygo.VibrancySidebar,
-			BackgroundColor: "#00000000",
-			StateKey:        "main",
-			Content:         ui.View(a.view),
-		})
+		opts := mygo.WindowOptions{
+			Title:          "Velan",
+			Width:          1180,
+			Height:         740,
+			MinWidth:       960,
+			MinHeight:      600,
+			TitleBarStyle:  mygo.TitleBarHidden,
+			TitleBarHeight: theme.TitleBarHeight,
+			StateKey:       "main",
+			Content:        ui.View(a.view),
+		}
+		theme.ApplyAcrylicWindow(&opts, a.settings.NormalizedThemeMode() != "light",
+			acrylic.NormalizeBlur(a.settings.AcrylicBlur))
+		a.win = mygo.NewWindow(opts)
 		a.win.OnEnterFullScreen(func() {
 			a.update(func() { a.playerState.Fullscreen = true })
 		})
@@ -473,7 +474,25 @@ func (a *App) installMenu() {
 }
 
 func (a *App) applyThemeMode() {
-	mygo.Theme.SetSource(theme.MygoSource(a.settings.NormalizedThemeMode()))
+	// The native side (material, menus, title bar) follows the app's light /
+	// dark choice: c.SetTheme only reaches the Go side, so a fixed dark app
+	// would still show a light material.
+	acrylic.SetAppearance(a.settings.NormalizedThemeMode())
+}
+
+// applyAcrylicMaterial pushes the material settings to the native window.
+// The blur tier swaps the material itself; the opacity is recomputed every
+// frame, so it only needs a repaint.
+func (a *App) applyAcrylicMaterial() {
+	if a.win == nil || a.win.IsDestroyed() {
+		return
+	}
+	blur := acrylic.NormalizeBlur(a.settings.AcrylicBlur)
+	if blur != a.appliedBlur {
+		a.appliedBlur = blur
+		a.win.SetVibrancy(blur.Vibrancy())
+	}
+	a.win.Invalidate()
 }
 
 func (a *App) view(c *ui.Context) {
@@ -490,7 +509,9 @@ func (a *App) view(c *ui.Context) {
 	if onVideoPlayer {
 		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(pal.BgCanvas)
+		// The window ground is the material itself, veiled with the brand
+		// color — not an opaque canvas painted over it.
+		acrylic.Ground(c, pal.Acrylic)
 	}
 	if dropped := c.Root().DroppedFiles(); len(dropped) > 0 {
 		for _, f := range dropped {
@@ -543,8 +564,9 @@ func (a *App) view(c *ui.Context) {
 	row.Children(func() {
 		if sideW > 0.5 {
 			ui.Row(c).Width(sideW).Shrink(0).AlignItems(ui.Stretch).Clip().Children(func() {
-				side := ui.Column(c).Width(theme.SidebarWidth).Shrink(0).Margin(0, 0, 0, sideW-theme.SidebarWidth).
-					Background(pal.BgSidebar)
+				// The sidebar sits straight on the window ground: painting a
+				// ground of its own would hide the material behind it.
+				side := ui.Column(c).Width(theme.SidebarWidth).Shrink(0).Margin(0, 0, 0, sideW-theme.SidebarWidth)
 				side.Children(func() { a.sidebar(c, pal) })
 			})
 			ui.Box(c).Width(1).Background(pal.Border)
@@ -553,12 +575,19 @@ func (a *App) view(c *ui.Context) {
 		var rightPane ui.Element
 		if onVideoPlayer {
 			rightPane = ui.Column(c).Grow(1).MinWidth(0).Background(ui.Transparent)
+			rightPane.Children(func() {
+				a.rightPaneContent(c, pal, path, sideW, onPlayer, onImage)
+			})
 		} else {
-			rightPane = theme.AmbientBackdrop(c, pal)
+			// The working card: the one opaque layer of the app, at the
+			// opacity the user chose.
+			rightPane = ui.Column(c).Grow(1).FillHeight().MinWidth(0).
+				Padding(acrylic.CardGap).Children(func() {
+				acrylic.Card(c, pal.Acrylic, a.settings.AcrylicOpacity).Children(func() {
+					a.rightPaneContent(c, pal, path, sideW, onPlayer, onImage)
+				})
+			})
 		}
-		rightPane.Children(func() {
-			a.rightPaneContent(c, pal, path, sideW, onPlayer, onImage)
-		})
 	})
 }
 
@@ -943,6 +972,7 @@ func (a *App) rightPaneContent(c *ui.Context, pal theme.Palette, path string, si
 						a.settingsStore.Put(a.settings)
 						a.playerState.Shortcuts = a.settings.Shortcuts
 						a.syncWakeLock()
+						a.applyAcrylicMaterial()
 					},
 					OnThemeChange: a.applyThemeMode,
 					OnResetGatewayCache: func() {
@@ -1001,7 +1031,9 @@ func (a *App) rightPaneContent(c *ui.Context, pal theme.Palette, path string, si
 		}).Grow(1).MinWidth(0).Background(ui.Transparent)
 }
 
-// shellOverlays renders the modal layers of the shell.
+// shellOverlays renders the modal layers of the shell. They live outside the
+// working card: the card clips its contents to its rounded corners, and a
+// dialog clipped to a card is a dialog you cannot read to the edge.
 func (a *App) shellOverlays(c *ui.Context) {
 	a.openURLModal(c)
 	a.openIPTVModal(c)
