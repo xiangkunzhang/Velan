@@ -24,7 +24,6 @@ jobs:
           ./scripts/build-macos.sh
 
       - name: Sign & Notarize macOS app (Apple Developer ID)
-        if: ${{ secrets.MACOS_SIGN_CERT_P12 != '' && secrets.APPLE_NOTARY_KEY != '' }}
         env:
           SIGN_P12_B64: ${{ secrets.MACOS_SIGN_CERT_P12 }}
           SIGN_P12_PASS: ${{ secrets.MACOS_SIGN_CERT_PASS }}
@@ -33,6 +32,10 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
+          if [ -z "${SIGN_P12_B64}" ] || [ -z "${NOTARY_KEY}" ]; then
+            echo "Skipping macOS sign & notarize (secrets not configured)"
+            exit 0
+          fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
           echo "${SIGN_P12_B64}" | base64 --decode > "${RUNNER_TEMP}/cert.p12"
           security create-keychain -p "temp-pass" "${KEYCHAIN_PATH}"
