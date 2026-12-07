@@ -762,7 +762,7 @@ func (a *App) removeMediaServer(serverID string) {
 	}
 	a.servers = kept
 	delete(a.msStates, serverID)
-	a.serversStore.Put(a.servers)
+	a.serversStore.Put(append([]jfemby.ServerConfig(nil), a.servers...))
 	a.router.Push(RouteHome)
 }
 
@@ -900,7 +900,7 @@ func (a *App) loginMediaServerModal() {
 			a.msModal.Busy = false
 			a.msModal.Open = false
 			a.servers = append(a.servers, cfg)
-			a.serversStore.Put(a.servers)
+			a.serversStore.Put(append([]jfemby.ServerConfig(nil), a.servers...))
 			a.router.Push(RouteMediaServer + "/" + cfg.ID)
 		})
 	})
@@ -976,7 +976,7 @@ func (a *App) pollQuickConnectModal() {
 			a.msModal.Busy = false
 			a.msModal.Open = false
 			a.servers = append(a.servers, cfg)
-			a.serversStore.Put(a.servers)
+			a.serversStore.Put(append([]jfemby.ServerConfig(nil), a.servers...))
 			a.router.Push(RouteMediaServer + "/" + cfg.ID)
 		})
 	})

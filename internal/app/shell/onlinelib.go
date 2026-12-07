@@ -193,7 +193,7 @@ func (a *App) addOnlineLibServer(name string, kind msconfig.ServerKind, baseURL,
 		a.logger.Printf("onlinelib save secret: %v", err)
 	}
 	a.onlineLibs = append(a.onlineLibs, entry)
-	a.onlineLibsStore.Put(a.onlineLibs)
+	a.onlineLibsStore.Put(append([]msconfig.ServerEntry(nil), a.onlineLibs...))
 	a.onlineLibState.Servers = append([]msconfig.ServerEntry(nil), a.onlineLibs...)
 	a.onlineLibState.StatusMsg = ""
 	a.selectOnlineLibServer(entry.ID)
@@ -228,7 +228,7 @@ func (a *App) updateOnlineLibServer(serverID, name string, kind msconfig.ServerK
 			a.logger.Printf("onlinelib save secret: %v", err)
 		}
 	}
-	a.onlineLibsStore.Put(a.onlineLibs)
+	a.onlineLibsStore.Put(append([]msconfig.ServerEntry(nil), a.onlineLibs...))
 	a.onlineLibState.Servers = append([]msconfig.ServerEntry(nil), a.onlineLibs...)
 	a.onlineLibState.StatusMsg = ""
 	if a.onlineLibState.SelectedID == serverID {
@@ -256,20 +256,20 @@ func (a *App) updateJFEmbyServer(serverID, name, baseURL string) {
 		}
 	}
 	if a.serversStore != nil {
-		a.serversStore.Put(a.servers)
+		a.serversStore.Put(append([]jfemby.ServerConfig(nil), a.servers...))
 	}
 	a.onlineLibState.StatusMsg = ""
 }
 
 func (a *App) removeOnlineLibServer(serverID string) {
-	kept := a.onlineLibs[:0]
+	kept := make([]msconfig.ServerEntry, 0, len(a.onlineLibs))
 	for _, s := range a.onlineLibs {
 		if s.ID != serverID {
 			kept = append(kept, s)
 		}
 	}
 	a.onlineLibs = kept
-	a.onlineLibsStore.Put(a.onlineLibs)
+	a.onlineLibsStore.Put(append([]msconfig.ServerEntry(nil), a.onlineLibs...))
 	_ = msconfig.DeleteSecret(nil, serverID)
 	a.onlineLibState.Servers = append([]msconfig.ServerEntry(nil), a.onlineLibs...)
 	if a.onlineLibState.SelectedID == serverID {
