@@ -64,12 +64,13 @@ jobs:
         with:
           go-version: "1.27.3"
           check-latest: false
-      - name: Build Windows binary
+      - name: Build Windows bundle
+        shell: bash
         run: |
-          go build -trimpath -ldflags="-s -w -H windowsgui" -o build/windows/Velan.exe .
-          Copy-Item LICENSE build/windows/LICENSE
-          Copy-Item THIRD_PARTY_NOTICES.md build/windows/THIRD_PARTY_NOTICES.md
-          Compress-Archive -Path build/windows/* -DestinationPath build/Velan-windows-amd64.zip
+          chmod +x scripts/build-windows.sh
+          ./scripts/build-windows.sh
+          cp LICENSE THIRD_PARTY_NOTICES.md build/windows-amd64/
+          powershell.exe -NoProfile -Command "Remove-Item -Force -ErrorAction SilentlyContinue build/Velan-windows-amd64.zip; Compress-Archive -Path build/windows-amd64/* -DestinationPath build/Velan-windows-amd64.zip"
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
