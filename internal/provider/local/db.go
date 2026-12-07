@@ -136,9 +136,13 @@ func OpenIndex(dbPath string) (*IndexDB, error) {
 }
 
 func buildSQLiteDSN(dbPath string, readOnly bool) string {
+	p := filepath.ToSlash(dbPath)
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		p = "/" + p
+	}
 	u := url.URL{
 		Scheme: "file",
-		Path:   filepath.ToSlash(dbPath),
+		Path:   p,
 	}
 	q := url.Values{}
 	if readOnly {

@@ -194,6 +194,7 @@ type Engine struct {
 	snap     Snapshot
 	closed   bool
 	tracksMu bool
+	loopDone chan struct{}
 }
 
 func NewEngine(hwdec string, volume float64, logf func(string, ...any), onChange func(Snapshot)) (*Engine, error) {
@@ -232,6 +233,7 @@ func NewEngine(hwdec string, volume float64, logf func(string, ...any), onChange
 		logf:     logf,
 		onChange: onChange,
 		snap:     Snapshot{Volume: volume, Speed: 1.0},
+		loopDone: make(chan struct{}),
 	}
 
 	props := []struct {
@@ -399,15 +401,27 @@ func (e *Engine) Close() {
 	}
 	e.closed = true
 	h := e.handle
-	e.handle = 0
+	done := e.loopDone
 	e.mu.Unlock()
 
 	if h != 0 {
+		if e.api.wakeup != nil {
+			e.api.wakeup(h)
+		}
+		if done != nil {
+			<-done
+		}
+		e.mu.Lock()
+		e.handle = 0
+		e.mu.Unlock()
 		e.api.terminate(h)
 	}
 }
 
 func (e *Engine) eventLoop() {
+	if e.loopDone != nil {
+		defer close(e.loopDone)
+	}
 	var lastNotify time.Time
 	for {
 		e.mu.RLock()

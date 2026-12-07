@@ -4,9 +4,17 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestBuildSQLiteDSNWindowsDrive(t *testing.T) {
+	dsn := buildSQLiteDSN("C:/Users/runner/index.db", false)
+	if !strings.HasPrefix(dsn, "file:///C:/Users/runner/index.db?") {
+		t.Fatalf("unexpected Windows DSN: %q", dsn)
+	}
+}
 
 func TestIndexDBIncrementalScanAndConcurrentReads(t *testing.T) {
 	dir := t.TempDir()
