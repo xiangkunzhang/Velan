@@ -94,10 +94,9 @@ func AudioStage(c *ui.Context, st *PlayerViewState, img *imageloader.Loader) {
 					prevBtn := ui.ButtonBase(c.Key("audio-prev")).Size(36, 36).Radius(18).Cursor(ui.CursorPointer)
 					if !hasPrev {
 						prevBtn.Disabled(true).Background(pal.SurfaceDisabled)
-					} else if prevBtn.Hovered() {
-						prevBtn.Background(pal.WashHover)
 					} else {
-						prevBtn.Background(pal.WashChip)
+						prevBtn.Background(prevBtn.AnimateColor("bg", theme.FilledSurface(pal, prevBtn.Hovered()),
+							ui.Animation{Duration: theme.HoverAnimDuration}))
 					}
 					prevBtn.Children(func() {
 						ui.Box(c).Fill().Center().Children(func() {
@@ -125,10 +124,9 @@ func AudioStage(c *ui.Context, st *PlayerViewState, img *imageloader.Loader) {
 					nextBtn := ui.ButtonBase(c.Key("audio-next")).Size(36, 36).Radius(18).Cursor(ui.CursorPointer)
 					if !hasNext {
 						nextBtn.Disabled(true).Background(pal.SurfaceDisabled)
-					} else if nextBtn.Hovered() {
-						nextBtn.Background(pal.WashHover)
 					} else {
-						nextBtn.Background(pal.WashChip)
+						nextBtn.Background(nextBtn.AnimateColor("bg", theme.FilledSurface(pal, nextBtn.Hovered()),
+							ui.Animation{Duration: theme.HoverAnimDuration}))
 					}
 					nextBtn.Children(func() {
 						ui.Box(c).Fill().Center().Children(func() {
@@ -261,11 +259,8 @@ func AudioStage(c *ui.Context, st *PlayerViewState, img *imageloader.Loader) {
 			Padding(4, rightPad, 0, leftPad).AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
 			if st.OnBack != nil {
 				bb := ui.ButtonBase(c.Key("audio-back")).Height(30).Padding(0, 10).Radius(7).Cursor(ui.CursorPointer)
-				if bb.Hovered() {
-					bb.Background(pal.WashHover)
-				} else {
-					bb.Background(pal.WashChip)
-				}
+				bb.Background(bb.AnimateColor("bg", theme.FilledSurface(pal, bb.Hovered()),
+					ui.Animation{Duration: theme.HoverAnimDuration}))
 				bb.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Icon(c, theme.IconBack).Size(15, 15).TextColor(pal.Text)

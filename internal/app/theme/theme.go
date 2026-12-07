@@ -10,7 +10,7 @@ const (
 	CardGap                = 16
 	CardRadius             = 12
 	ControlRadius          = 8
-	SidebarWidth           = 232
+	SidebarWidth           = 236
 	SidebarCollapsedWidth  = 64
 	TitleBarHeight         = 38
 	MacTrafficLightWidth   = 78

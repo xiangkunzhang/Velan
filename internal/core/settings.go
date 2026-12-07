@@ -20,9 +20,10 @@ type Settings struct {
 	DanmakuArea     float64  `json:"danmakuArea"`
 	DanmakuKeywords []string `json:"danmakuKeywords,omitempty"`
 
-	ShowExtraOnlinePlatforms bool              `json:"showExtraOnlinePlatforms,omitempty"`
-	LiveLinePref             map[string]string `json:"liveLinePref,omitempty"`
-	PlayerWindowMode         string            `json:"playerWindowMode,omitempty"` // "single" | "multi"
+	ShowExtraOnlinePlatforms bool                        `json:"showExtraOnlinePlatforms,omitempty"`
+	LiveLinePref             map[string]string           `json:"liveLinePref,omitempty"`
+	SeriesSkips              map[string]SeriesSkipConfig `json:"seriesSkips,omitempty"`
+	PlayerWindowMode         string                      `json:"playerWindowMode,omitempty"` // "single" | "multi"
 	PreventSleep             *bool             `json:"preventSleep,omitempty"`     // nil => true
 	ThemeMode                string            `json:"themeMode,omitempty"`        // "system" | "light" | "dark"
 	ThemeName                string            `json:"themeName,omitempty"`        // future extensible theme preset name

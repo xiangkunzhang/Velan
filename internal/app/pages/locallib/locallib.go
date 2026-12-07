@@ -40,19 +40,22 @@ type State struct {
 
 // Actions connects the local media library page to the app shell.
 type Actions struct {
-	OnSelectLib   func(libID string)
-	OnSearch      func(q string)
-	OnCycleFilter func()
-	OnSelectGenre func(g string)
-	OnCycleYear   func()
-	OnSelectSort  func(sortBy string)
-	OnLoadMore    func()
-	OnScan        func()
-	OnRemoveLib   func()
-	OnOpenItem    func(it core.Item)
-	OnOpenAdd     func()
-	OnPickFolder  func()
-	OnSubmitAdd   func()
+	OnSelectLib     func(libID string)
+	OnSearch        func(q string)
+	OnCycleFilter   func()
+	OnSelectGenre   func(g string)
+	OnCycleYear     func()
+	OnSelectSort    func(sortBy string)
+	OnLoadMore      func()
+	OnScan          func()
+	OnRemoveLib     func()
+	OnBrowseLib     func(libID string)
+	OnScanLib       func(libID string)
+	OnRemoveLibByID func(libID string)
+	OnOpenItem      func(it core.Item)
+	OnOpenAdd       func()
+	OnPickFolder    func()
+	OnSubmitAdd     func()
 }
 
 // Page renders the local SQLite media library browser.
@@ -71,7 +74,7 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, act Actions) {
 			if sf.Submitted() && act.OnSearch != nil {
 				act.OnSearch(st.Query)
 			}
-			if theme.PrimaryButton(c, "ll-add", pal, theme.IconPlus, "+ 添加库") && act.OnOpenAdd != nil {
+			if theme.PrimaryButton(c, "ll-add", pal, theme.IconPlus, "添加库") && act.OnOpenAdd != nil {
 				act.OnOpenAdd()
 			}
 			scanLbl := "扫描刷新"
@@ -185,14 +188,14 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, act Actions) {
 			})
 		},
 		func() {
-			topPad := float32(theme.TitleBarHeight) + controlsH + 12
+			topPad := float32(12)
 			switch {
 			case len(st.Libraries) == 0:
 				ui.Column(c).Fill().Padding(topPad, 24, 24, 24).Center().Gap(10).Children(func() {
 					ui.Text(c, "尚未添加本地媒体库").FontSize(15).FontWeight(600).TextColor(pal.Text)
 					ui.Text(c, "支持电影、剧集、音乐及家庭照片视频目录，基于 SQLite 离线索引与 .nfo 识别").
 						FontSize(12.5).TextColor(pal.TextMuted)
-					if ui.PrimaryButton(c.Key("ll-empty-add"), "+ 添加本地媒体库").Clicked() && act.OnOpenAdd != nil {
+					if theme.PrimaryButton(c, "ll-empty-add", pal, theme.IconPlus, "添加本地媒体库") && act.OnOpenAdd != nil {
 						act.OnOpenAdd()
 					}
 				})
@@ -248,14 +251,142 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, act Actions) {
 	)
 }
 
-// RenderAddModal renders the "Add Local Media Library" modal overlay.
+// ManagePage renders the Local Media Library management page (/local-lib).
+func ManagePage(c *ui.Context, st *State, act Actions) {
+	pal := theme.ResolvePalette(c.Theme(), "")
+	ui.Column(c).Fill().Padding(20, 28, 24, 28).Gap(16).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, "媒体库管理").FontSize(20).FontWeight(700).TextColor(pal.Text)
+				ui.Text(c, "管理本地影视、剧集、音乐与家庭照片目录索引，左侧栏可直达各个库").
+					FontSize(12).TextColor(pal.TextMuted)
+			})
+			scanLbl := "全部扫描"
+			if st.Scanning {
+				scanLbl = "扫描中…"
+			}
+			if theme.SecondaryButtonState(c, "llm-scan-all", pal, nil, scanLbl, st.Scanning || len(st.Libraries) == 0) &&
+				!st.Scanning && act.OnScan != nil {
+				act.OnScan()
+			}
+			if theme.PrimaryButton(c, "llm-add", pal, theme.IconPlus, "添加库") && act.OnOpenAdd != nil {
+				act.OnOpenAdd()
+			}
+		})
+
+		if st.Notice != "" {
+			ui.Text(c, st.Notice).FontSize(12).TextColor(pal.Accent)
+		}
+
+		if st.AddOpen {
+			renderInlineAddCard(c, pal, st, act)
+		}
+
+		ui.Scroll(c.Key("llm-scroll")).Grow(1).FillWidth().Gap(10).Children(func() {
+			if len(st.Libraries) == 0 {
+				theme.EmptyState(c, pal, theme.IconFilm, "尚未添加本地媒体库",
+					"点击右上角「添加库」选择本地目录，即可生成独立海报墙并自动同步至左侧栏",
+					"添加库", act.OnOpenAdd)
+				return
+			}
+			for _, lb := range st.Libraries {
+				lib := lb
+				row := ui.Row(c.Key("llm-row-"+lib.ID)).
+					FillWidth().Padding(14, 16).Radius(theme.CardRadius).
+					Background(pal.WashChip).Border(1, pal.Border).AlignItems(ui.Center).Gap(14)
+				row.Children(func() {
+					ui.Box(c).Size(36, 36).Radius(9).Background(pal.Acrylic.Selection).Center().Shrink(0).Children(func() {
+						ui.Icon(c, theme.IconFilm).Size(18, 18).TextColor(pal.Accent)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+							ui.Text(c, lib.Name).FontSize(14).FontWeight(600).TextColor(pal.Text).SingleLine()
+							ui.Box(c).Padding(2, 7).Radius(5).Background(pal.WashHover).Children(func() {
+								ui.Text(c, libTypeLabel(lib.CollectionType)).FontSize(10.5).TextColor(pal.Accent)
+							})
+						})
+						ui.Text(c, lib.RootPath).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+						if theme.SecondaryButton(c, "llm-browse-"+lib.ID, pal, nil, "浏览") && act.OnBrowseLib != nil {
+							act.OnBrowseLib(lib.ID)
+						}
+						if theme.SecondaryButtonState(c, "llm-scan-"+lib.ID, pal, nil, "扫描", st.Scanning) && act.OnScanLib != nil {
+							act.OnScanLib(lib.ID)
+						}
+						if theme.SecondaryButton(c, "llm-del-"+lib.ID, pal, theme.IconTrash, "移除") && act.OnRemoveLibByID != nil {
+							act.OnRemoveLibByID(lib.ID)
+						}
+					})
+				})
+			}
+		})
+	})
+}
+
+func libTypeLabel(colType string) string {
+	switch colType {
+	case "movies":
+		return "电影"
+	case "tvshows":
+		return "剧集"
+	case "music":
+		return "音乐"
+	case "homevideos":
+		return "照片与视频"
+	default:
+		return "综合"
+	}
+}
+
+func renderInlineAddCard(c *ui.Context, pal theme.Palette, st *State, act Actions) {
+	ui.Column(c.Key("llm-add-card")).FillWidth().Padding(16, 18).Radius(theme.CardRadius).
+		Background(pal.WashChip).Border(1, pal.Accent.Alpha(0.35)).Gap(12).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "添加本地媒体库").FontSize(14).FontWeight(600).TextColor(pal.Text).Grow(1)
+			if theme.SecondaryButton(c, "llm-add-close", pal, nil, "取消") {
+				st.AddOpen = false
+			}
+		})
+		ui.Row(c).FillWidth().Gap(10).Children(func() {
+			ui.TextInput(c.Key("llm-add-name"), &st.AddName).Background(pal.WashChip).Border(1, pal.Border).Placeholder("媒体库名称（如：本地电影）").Grow(1)
+			ui.TextInput(c.Key("llm-add-path"), &st.AddPath).Background(pal.WashChip).Border(1, pal.Border).Placeholder("本地目录路径…").Grow(2)
+			if theme.SecondaryButton(c, "llm-add-pick", pal, theme.IconFolder, "选择目录") && act.OnPickFolder != nil {
+				act.OnPickFolder()
+			}
+		})
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "类型:").FontSize(12).TextColor(pal.TextMuted)
+			types := []struct{ id, lbl string }{
+				{"movies", "电影"},
+				{"tvshows", "剧集"},
+				{"music", "音乐"},
+				{"homevideos", "照片与视频"},
+			}
+			if st.AddType == "" {
+				st.AddType = "movies"
+			}
+			for _, tp := range types {
+				pillBtn(c, pal, "llm-type-"+tp.id, tp.lbl, st.AddType == tp.id, func() {
+					st.AddType = tp.id
+				})
+			}
+			ui.Spacer(c)
+			if theme.PrimaryButton(c, "llm-add-save", pal, theme.IconPlus, "添加并扫描") && act.OnSubmitAdd != nil {
+				act.OnSubmitAdd()
+			}
+		})
+	})
+}
+
+// RenderAddModal renders the "Add Local Media Library" modal overlay when opened from outside /local-lib.
 func RenderAddModal(c *ui.Context, st *State, act Actions) {
 	if st == nil || !st.AddOpen {
 		return
 	}
 	pal := theme.ResolvePalette(c.Theme(), "")
 	ui.Box(c.Key("ll-add-backdrop")).Absolute().Fill().Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
-		ui.Column(c).Width(460).Padding(18, 20).Radius(14).
+		ui.Column(c).Width(480).Padding(18, 20).Radius(14).
 			Background(c.Theme().Background).Border(1, pal.Border).Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "添加本地媒体库").FontSize(15.5).FontWeight(600).TextColor(pal.Text).Grow(1)
@@ -266,7 +397,7 @@ func RenderAddModal(c *ui.Context, st *State, act Actions) {
 			ui.TextInput(c.Key("ll-add-name"), &st.AddName).Background(pal.WashChip).Border(1, pal.Border).Placeholder("媒体库名称（如：本地电影）").FillWidth()
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.TextInput(c.Key("ll-add-path"), &st.AddPath).Background(pal.WashChip).Border(1, pal.Border).Placeholder("选择本地目录路径…").Grow(1)
-				if theme.SecondaryButton(c, "ll-add-pick", pal, nil, "选择目录…") && act.OnPickFolder != nil {
+				if theme.SecondaryButton(c, "ll-add-pick", pal, nil, "选择目录") && act.OnPickFolder != nil {
 					act.OnPickFolder()
 				}
 			})
@@ -292,7 +423,7 @@ func RenderAddModal(c *ui.Context, st *State, act Actions) {
 				if theme.SecondaryButton(c, "ll-add-cancel", pal, nil, "取消") {
 					st.AddOpen = false
 				}
-				if ui.PrimaryButton(c.Key("ll-add-save"), "添加并扫描").Clicked() && act.OnSubmitAdd != nil {
+				if theme.PrimaryButton(c, "ll-add-save", pal, theme.IconPlus, "添加并扫描") && act.OnSubmitAdd != nil {
 					act.OnSubmitAdd()
 				}
 			})
@@ -306,10 +437,9 @@ func pillBtn(c *ui.Context, pal theme.Palette, key, label string, active bool, o
 	if active {
 		btn.Background(pal.Acrylic.Selection)
 		col = pal.Acrylic.Accent
-	} else if btn.Hovered() {
-		btn.Background(pal.WashHover)
 	} else {
-		btn.Background(pal.WashChip)
+		btn.Background(btn.AnimateColor("bg", theme.FilledSurface(pal, btn.Hovered()),
+			ui.Animation{Duration: theme.HoverAnimDuration}))
 	}
 	btn.Children(func() {
 		ui.Box(c).Fill().Center().Children(func() {

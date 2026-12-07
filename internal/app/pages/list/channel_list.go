@@ -3,7 +3,6 @@ package list
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xiangkunzhang/Velan/internal/app/theme"
@@ -149,9 +148,9 @@ func renderGroupRailItem(c *ui.Context, pal theme.Palette, id, label string, cou
 		textCol = pal.Accent
 		btn.Border(1, pal.Accent.Alpha(0.35))
 	} else if btn.Hovered() {
-		targetBg = pal.WashHover
+		targetBg = pal.WashHover // Ghost：静息透明，悬停只上到最轻一级
 	}
-	btn.Background(btn.AnimateColor("bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+	btn.Background(btn.AnimateColor("bg", targetBg, ui.Animation{Duration: theme.HoverAnimDuration}))
 	btn.Children(func() {
 		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(textCol).Grow(1).SingleLine()
 		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(11).TextColor(pal.TextMuted).FontFeatures("tnum")
@@ -164,12 +163,9 @@ func renderGroupRailItem(c *ui.Context, pal theme.Palette, id, label string, cou
 func renderChannelCard(c *ui.Context, pal theme.Palette, st *ChannelListState, ch core.Item, act ChannelListActions) {
 	card := ui.Row(c.Key("ch-"+ch.Ref.ID)).
 		Grow(1).MinWidth(0).Height(68).Padding(10, 14).Radius(10).
-		Border(1, pal.Border).AlignItems(ui.Center).Gap(12).Cursor(ui.CursorPointer)
-	targetBg := ui.Transparent
-	if card.Hovered() {
-		targetBg = pal.WashHover
-	}
-	card.Background(card.AnimateColor("bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+		AlignItems(ui.Center).Gap(12).Cursor(ui.CursorPointer)
+	card.Background(card.AnimateColor("bg", theme.FilledSurface(pal, card.Hovered()),
+		ui.Animation{Duration: theme.HoverAnimDuration}))
 
 	isFav := act.IsFav != nil && act.IsFav(ch.Ref)
 	actionClicked := false
@@ -207,11 +203,11 @@ func renderChannelCard(c *ui.Context, pal theme.Palette, st *ChannelListState, c
 			if strings.HasPrefix(probe, "ok:") {
 				ms := strings.TrimPrefix(probe, "ok:")
 				ui.Box(c).Padding(2, 6).Radius(5).Background(pal.StatusOnline.Alpha(0.14)).Shrink(0).Children(func() {
-					ui.Text(c, ms).FontSize(10.5).TextColor(pal.StatusOnline).FontFeatures("tnum")
+					ui.Text(c, ms).FontSize(10.5).TextColor(pal.StatusOnlineText).FontFeatures("tnum")
 				})
 			} else {
 				ui.Box(c).Padding(2, 6).Radius(5).Background(pal.StatusError.Alpha(0.14)).Shrink(0).Children(func() {
-					ui.Text(c, "失效").FontSize(10.5).TextColor(pal.StatusError)
+					ui.Text(c, "失效").FontSize(10.5).TextColor(pal.DangerText)
 				})
 			}
 		}

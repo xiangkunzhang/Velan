@@ -13,12 +13,12 @@ func (g *Gateway) handleStream(w http.ResponseWriter, r *http.Request, routeID s
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	spec, ok := g.lookupRoute(routeID)
+	rt, ok := g.lookupRoute(routeID)
 	if !ok {
 		http.Error(w, "stream route not found", http.StatusNotFound)
 		return
 	}
-	g.proxyUpstream(w, r, spec, routeID)
+	g.proxyUpstream(w, r, rt.spec, rt.origin, routeID)
 }
 
 func (g *Gateway) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +33,7 @@ func (g *Gateway) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing route or u", http.StatusBadRequest)
 		return
 	}
-	parentSpec, ok := g.lookupRoute(routeID)
+	parentRT, ok := g.lookupRoute(routeID)
 	if !ok {
 		http.Error(w, "parent stream route not found", http.StatusNotFound)
 		return
@@ -45,44 +45,50 @@ func (g *Gateway) handleHLSSegment(w http.ResponseWriter, r *http.Request) {
 	}
 	segSpec := StreamSpec{
 		URL:        rawURL,
-		Headers:    parentSpec.Headers,
+		Headers:    parentRT.spec.Headers,
 		RewriteHLS: isHLSURL(rawURL),
 	}
-	g.proxyUpstream(w, r, segSpec, routeID)
+	g.proxyUpstream(w, r, segSpec, parentRT.origin, routeID)
 }
 
-func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, spec StreamSpec, routeID string) {
+func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, spec StreamSpec, boundOrigin, routeID string) {
 	g.totalRequests.Add(1)
 	g.activeStreams.Add(1)
 	defer g.activeStreams.Add(-1)
 
-	// Bind upstream request to r.Context() so client disconnect or seek
-	// immediately cancels the upstream HTTP request.
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, spec.URL, nil)
-	if err != nil {
-		http.Error(w, "bad upstream url", http.StatusBadGateway)
-		return
-	}
-
-	// Forward range & conditional headers from the player.
-	for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
-		if v := r.Header.Get(h); v != "" {
-			upReq.Header.Set(h, v)
-		}
-	}
-
-	// Inject custom route headers (Referer, User-Agent, Cookie, Authorization, etc.).
-	for k, v := range spec.Headers {
-		upReq.Header.Set(k, v)
-	}
-
-	resp, err := g.client.Do(upReq)
+	resp, err := g.doUpstream(r, spec, boundOrigin)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
 		}
 		http.Error(w, "upstream request failed: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone) &&
+		spec.Refresh != nil {
+		resp.Body.Close()
+		if newURL, newHeaders, rerr := spec.Refresh(r.Context()); rerr == nil && strings.TrimSpace(newURL) != "" {
+			spec.URL = newURL
+			if newHeaders != nil {
+				spec.Headers = newHeaders
+			}
+			if u, uerr := url.Parse(newURL); uerr == nil {
+				boundOrigin = originOf(u)
+			}
+			g.updateRouteSpec(routeID, spec.URL, spec.Headers)
+			resp, err = g.doUpstream(r, spec, boundOrigin)
+			if err != nil {
+				if r.Context().Err() != nil {
+					return
+				}
+				http.Error(w, "upstream request failed: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		} else {
+			// Refresh failed; re-issue original or return 502.
+			http.Error(w, "upstream auth/url expired", http.StatusBadGateway)
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -214,4 +220,51 @@ func isHLSURL(raw string) bool {
 		return strings.HasSuffix(strings.ToLower(raw), ".m3u8")
 	}
 	return strings.HasSuffix(strings.ToLower(u.Path), ".m3u8")
+}
+
+func (g *Gateway) doUpstream(r *http.Request, spec StreamSpec, boundOrigin string) (*http.Response, error) {
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, spec.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
+		if v := r.Header.Get(h); v != "" {
+			upReq.Header.Set(h, v)
+		}
+	}
+	targetOrigin := originOf(upReq.URL)
+	for k, v := range spec.Headers {
+		if isCredentialHeader(k) && boundOrigin != "" && targetOrigin != boundOrigin {
+			continue
+		}
+		upReq.Header.Set(k, v)
+	}
+	return g.client.Do(upReq)
+}
+
+func originOf(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func isCredentialHeader(name string) bool {
+	switch {
+	case strings.EqualFold(name, "Authorization"),
+		strings.EqualFold(name, "X-Emby-Authorization"),
+		strings.EqualFold(name, "X-Emby-Token"),
+		strings.EqualFold(name, "Cookie"):
+		return true
+	default:
+		return false
+	}
+}
+
+func stripCredentialHeaders(h http.Header) {
+	for k := range h {
+		if isCredentialHeader(k) {
+			h.Del(k)
+		}
+	}
 }

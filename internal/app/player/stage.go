@@ -77,6 +77,16 @@ type PlayerViewState struct {
 	OnLoadDanmakuFile  func()
 	OnLoadSubtitleFile func()
 	OnRetry            func()
+	OnSwitchSource     func()
+	HasAltSources      bool
+
+	SkipConfig   core.SeriesSkipConfig
+	HasSkipKey   bool
+	OnUpdateSkip func(core.SeriesSkipConfig)
+
+	HoldBoostActive    bool
+	HoldBoostPrevSpeed float64
+	HoldBoostUntil     time.Time
 }
 
 // PlayerProfile supplies mode-specific UI slots and shortcuts to PlayerStage.
@@ -241,9 +251,17 @@ func Stage(c *ui.Context, st *PlayerViewState, prof PlayerProfile, surf surface.
 							if st.Session.LastError != "" {
 								ui.Text(c, st.Session.LastError).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.7)).MaxWidth(420).TextAlign(ui.Center)
 							}
-							if ui.PrimaryButton(c.Key("player-retry"), "重试").Clicked() && st.OnRetry != nil {
-								st.OnRetry()
-							}
+							ui.Row(c).Gap(10).Children(func() {
+								if ui.PrimaryButton(c.Key("player-retry"), "重试").Clicked() && st.OnRetry != nil {
+									st.OnRetry()
+								}
+								if st.HasAltSources && st.OnSwitchSource != nil {
+									pal := theme.ResolvePalette(c.Theme(), "")
+									if theme.SecondaryButton(c, "player-switch-src", pal, nil, "换源") {
+										st.OnSwitchSource()
+									}
+								}
+							})
 						})
 					}
 				}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestAggregateSearchMergesSameTitle(t *testing.T) {
@@ -48,5 +49,54 @@ func TestAggregateSearchMergesSameTitle(t *testing.T) {
 	}
 	if works[0].Hits[0].Badge != "Emby · 4K" || works[0].Hits[1].Badge != "飞牛NAS · 1080P" {
 		t.Fatalf("unexpected hit badges: %+v", works[0].Hits)
+	}
+}
+
+func TestSearchCacheCooldownAndTTL(t *testing.T) {
+	now := time.Unix(5000, 0)
+	sc := NewSearchCache()
+	sc.clock = func() time.Time { return now }
+
+	badCalls, goodCalls := 0, 0
+	adapters := []SearchAdapter{
+		{
+			SourceID: "bad",
+			Search: func(_ context.Context, _ string) ([]Item, error) {
+				badCalls++
+				return nil, errors.New("down")
+			},
+		},
+		{
+			SourceID: "good",
+			Search: func(_ context.Context, _ string) ([]Item, error) {
+				goodCalls++
+				return []Item{{Ref: ItemRef{Source: "good", ID: "1"}, Title: "测试片"}}, nil
+			},
+		},
+	}
+
+	w1 := AggregateSearchWithCache(context.Background(), "测试", adapters, sc)
+	if len(w1) != 1 || badCalls != 1 || goodCalls != 1 {
+		t.Fatalf("first run: works=%d bad=%d good=%d", len(w1), badCalls, goodCalls)
+	}
+
+	// Second call with same keyword hits cache (0 extra adapter calls).
+	w2 := AggregateSearchWithCache(context.Background(), "测试", adapters, sc)
+	if len(w2) != 1 || badCalls != 1 || goodCalls != 1 {
+		t.Fatalf("cache hit expected 0 extra calls: bad=%d good=%d", badCalls, goodCalls)
+	}
+
+	// Different keyword within 30s skips cooled-down "bad" source.
+	now = now.Add(10 * time.Second)
+	_ = AggregateSearchWithCache(context.Background(), "另一个", adapters, sc)
+	if badCalls != 1 || goodCalls != 2 {
+		t.Fatalf("expected bad source skipped on cooldown: bad=%d good=%d", badCalls, goodCalls)
+	}
+
+	// After 31s cooldown expires, "bad" is probed again.
+	now = now.Add(21 * time.Second)
+	_ = AggregateSearchWithCache(context.Background(), "第三个", adapters, sc)
+	if badCalls != 2 || goodCalls != 3 {
+		t.Fatalf("expected bad source retried after cooldown: bad=%d good=%d", badCalls, goodCalls)
 	}
 }

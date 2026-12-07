@@ -201,11 +201,8 @@ func Page(c *ui.Context, st *State, act Actions) {
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(theme.TitleBarHeight+6).
 			Padding(4, rightPad, 0, leftPad).AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
 			backBtn := ui.ButtonBase(c.Key("img-back")).Height(30).Padding(0, 10).Radius(7).Cursor(ui.CursorPointer)
-			if backBtn.Hovered() {
-				backBtn.Background(pal.WashHover)
-			} else {
-				backBtn.Background(pal.WashChip)
-			}
+			backBtn.Background(backBtn.AnimateColor("bg", theme.FilledSurface(pal, backBtn.Hovered()),
+				ui.Animation{Duration: theme.HoverAnimDuration}))
 			backBtn.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					ui.Icon(c, theme.IconBack).Size(15, 15).TextColor(pal.Text)

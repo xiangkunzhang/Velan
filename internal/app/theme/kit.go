@@ -7,7 +7,9 @@ import (
 	"github.com/xiangkunzhang/Velan/internal/acrylic"
 )
 
-const hoverAnimDuration = 120 * time.Millisecond
+// HoverAnimDuration 是微交互（悬停 / 焦点）换色的过渡时长：设计文档 §3.4
+// 规定 150ms。页面统一取这个值，不要各自硬编码。
+const HoverAnimDuration = 150 * time.Millisecond
 
 // The kit is the thin adapter between the pages and the acrylic material
 // system: a page asks the kit for a control, the kit asks acrylic for it.
@@ -27,6 +29,35 @@ func AmbientBackdrop(c *ui.Context, pal Palette) ui.Element {
 	el := ui.Column(c).Grow(1).MinWidth(0)
 	el.Background(acrylic.GroundColor(pal.Acrylic, c.Vibrancy()))
 	return el
+}
+
+// FilledSurface 返回实底控件这一帧的洗色，走 acrylic.Wash 的 Filled 状态机：
+// 静息 WashChip，悬停 / 按下 WashSelected。Ghost 控件（静息透明）才用
+// WashHover —— 把 WashHover 用到实底卡片上，悬停会比静息还轻。
+func FilledSurface(pal Palette, hovered bool) ui.Color {
+	return pal.Acrylic.Wash(acrylic.Filled, hovered, false)
+}
+
+// RaisedCard 把交互卡片从窗口底上抬起来。
+//
+// 浅色：Raised 本身就画一条 1px 硬边（CardBorder）+ 两层软影。悬停时
+// 沿用同一个 CardBorder，不换色、也不追加第二道 Shadow —— 两道 1px 叠
+// 起来会合成约 0.27 的实边，看起来像「被选中」而不是「悬停」。反馈只由
+// 填充 WashChip → WashSelected 承担；同一档的边在变深的底色上会自然暗
+// 约 5 级（#D3D8DC → #CED2D6），与静息边仍是同一视觉层级。
+//
+// 深色：Raised 走 litEdge，上沿亮边来自 Ink 12%，无法参数化，补一道 1px
+// 外阴影提亮。实测只 +10 级（#3D414A → #474B52），温和，保持 HairlineStrong。
+//
+// 边一律用 Shadow 画、不用 Border：状态切换只换颜色，边始终占 1px，不会
+// 像内边距一样把内容往里挤、不会抖布局。
+func RaisedCard(e ui.Element, pal Palette, hovered bool) ui.Element {
+	p := pal.Acrylic
+	e = acrylic.Raised(e, p)
+	if hovered && p.Dark {
+		e = e.Shadow(0, 0, 0, 1, p.HairlineStrong)
+	}
+	return e
 }
 
 // PrimaryButton renders the solid accent action button and reports clicks.

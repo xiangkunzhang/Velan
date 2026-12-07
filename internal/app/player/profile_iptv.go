@@ -3,6 +3,7 @@ package player
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -198,11 +199,40 @@ func (p *IPTVProfile) renderIPTVMenu(c *ui.Context, st *PlayerViewState) {
 	if st.ActiveMenu != "lines" || st.Session == nil || st.Session.Source == nil {
 		return
 	}
-	ui.Column(c.Key("iptv-line-menu")).Absolute().Bottom(72).Right(120).Width(196).
+	ui.Column(c.Key("iptv-line-menu")).Absolute().Bottom(72).Right(120).Width(248).
 		Padding(6, 8).Radius(10).Background(ui.RGBA(20, 22, 28, 0.96)).
 		Border(1, ui.RGBA(255, 255, 255, 0.12)).Gap(4).Children(func() {
 		for i, ln := range st.Session.Source.Lines {
-			if menuRow(c, fmt.Sprintf("ln-%d", i), ln.Label, i == st.Session.LineIndex).Clicked() {
+			active := i == st.Session.LineIndex
+			row := ui.ButtonBase(c.Key(fmt.Sprintf("ln-%d", i))).FillWidth().Height(30).Padding(0, 10).Radius(6).Cursor(ui.CursorPointer)
+			switch {
+			case active:
+				row.Background(ui.RGBA(90, 150, 230, 0.25))
+			case row.Hovered():
+				row.Background(ui.RGBA(255, 255, 255, 0.08))
+			}
+			row.Children(func() {
+				ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
+					col := ui.RGBA(255, 255, 255, 0.88)
+					if active {
+						col = ui.Hex("#7cc0ff")
+					}
+					ui.Text(c, ln.Label).FontSize(12.5).TextColor(col).SingleLine().Grow(1)
+					if ln.Probe != "" {
+						if strings.HasPrefix(ln.Probe, "ok:") {
+							ms := strings.TrimPrefix(ln.Probe, "ok:")
+							ui.Box(c).Padding(2, 6).Radius(4).Background(ui.RGBA(16, 185, 129, 0.16)).Shrink(0).Children(func() {
+								ui.Text(c, ms).FontSize(10.5).TextColor(ui.Hex("#10B981")).FontFeatures("tnum")
+							})
+						} else {
+							ui.Box(c).Padding(2, 6).Radius(4).Background(ui.RGBA(239, 68, 68, 0.16)).Shrink(0).Children(func() {
+								ui.Text(c, "失效").FontSize(10.5).TextColor(ui.Hex("#EF4444"))
+							})
+						}
+					}
+				})
+			})
+			if row.Clicked() {
 				st.ActiveMenu = ""
 				if p.OnSelectLine != nil {
 					p.OnSelectLine(i)
@@ -400,6 +430,9 @@ func (p *IPTVProfile) BindShortcuts(c *ui.Context, st *PlayerViewState) {
 			st.DrawerOpen = !st.DrawerOpen
 		},
 	})
+	if c.FocusTakesText() {
+		return
+	}
 	c.OnShortcut(0, ui.KeyEnter, func() {
 		touch()
 		if p.PendingIdx >= 0 && p.OnTuneIndex != nil {

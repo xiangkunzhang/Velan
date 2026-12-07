@@ -149,8 +149,10 @@ func FormatShortcut(mods ui.Modifiers, key ui.Key) (string, bool) {
 }
 
 // BindShortcutsFromKeymap registers shortcuts for all actions in handlers using
-// user-configured overrides with DefaultShortcuts fallback.
+// user-configured overrides with DefaultShortcuts fallback. Single-key shortcuts
+// are suppressed while a text input holds focus.
 func BindShortcutsFromKeymap(c *ui.Context, shortcuts map[string]string, handlers map[core.Action]func()) {
+	textFocused := c.FocusTakesText()
 	defs := core.DefaultShortcuts()
 	for action, fn := range handlers {
 		if fn == nil {
@@ -165,6 +167,9 @@ func BindShortcutsFromKeymap(c *ui.Context, shortcuts map[string]string, handler
 		}
 		mods, key, ok := ParseShortcut(spec)
 		if !ok {
+			continue
+		}
+		if textFocused && mods == 0 {
 			continue
 		}
 		cb := fn

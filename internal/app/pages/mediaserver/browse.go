@@ -451,7 +451,7 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, act Actions) {
 			})
 		},
 		func() {
-			topPad := float32(theme.TitleBarHeight) + controlsH + 12
+			topPad := float32(12)
 			switch {
 			case st.Loading && len(st.Items) == 0:
 				ui.Column(c).Fill().Padding(topPad, 24, 24, 24).Center().Children(func() {
@@ -558,10 +558,9 @@ func pillBtn(c *ui.Context, pal theme.Palette, key, label string, active bool, o
 	if active {
 		btn.Background(pal.Acrylic.Selection)
 		col = pal.Acrylic.Accent
-	} else if btn.Hovered() {
-		btn.Background(pal.WashHover)
 	} else {
-		btn.Background(pal.WashChip)
+		btn.Background(btn.AnimateColor("bg", theme.FilledSurface(pal, btn.Hovered()),
+			ui.Animation{Duration: theme.HoverAnimDuration}))
 	}
 	btn.Children(func() {
 		ui.Box(c).Fill().Center().Children(func() {

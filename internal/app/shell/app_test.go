@@ -1,6 +1,9 @@
 package shell
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	"github.com/xiangkunzhang/Velan/internal/core"
 	"github.com/xiangkunzhang/Velan/internal/engine/mpv"
 	"github.com/xiangkunzhang/Velan/internal/infra/logx"
+	"github.com/xiangkunzhang/Velan/internal/provider/iptv"
 )
 
 func TestShellNavigationHeadless(t *testing.T) {
@@ -39,7 +43,7 @@ func TestShellNavigationHeadless(t *testing.T) {
 		Playable: true,
 	}}
 
-	tt := ui.NewTester(a.view, 1180, 740)
+	tt := ui.NewTester(a.view, 1180, 1280)
 	if !tt.HasText("首页") {
 		t.Fatalf("home missing expected texts: %v", tt.Texts())
 	}
@@ -124,7 +128,7 @@ func TestShellDetailCommentsHeadless(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(a.view, 1180, 740)
+	tt := ui.NewTester(a.view, 1180, 1280)
 	a.router.Push(RouteDetail)
 	tt.Advance(1e9)
 
@@ -148,7 +152,7 @@ func TestOpenDetailReplacesInPlaceAndGoHomeReturnsToBrowse(t *testing.T) {
 	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
 	t.Cleanup(func() { a.shutdown() })
 
-	tt := ui.NewTester(a.view, 1180, 740)
+	tt := ui.NewTester(a.view, 1180, 1280)
 	a.router.Push("/mediaserver")
 	tt.Advance(1e9)
 	if a.lastBrowsePath != "/mediaserver" {
@@ -284,7 +288,7 @@ func TestOnlineLibAndCmdBarSearchHeadless(t *testing.T) {	dir := t.TempDir()
 		Playable: true,
 	}}
 
-	tt := ui.NewTester(a.view, 1180, 740)
+	tt := ui.NewTester(a.view, 1180, 1280)
 	if !tt.HasText("在线媒体库") {
 		t.Fatalf("home/sidebar missing 在线媒体库: %v", tt.Texts())
 	}
@@ -293,7 +297,7 @@ func TestOnlineLibAndCmdBarSearchHeadless(t *testing.T) {	dir := t.TempDir()
 		t.Fatal(err)
 	}
 	tt.Advance(1e9)
-	if a.router.Path() != RouteOnlineLib || !tt.HasText("fnOS · Alist · WebDAV") {
+	if a.router.Path() != RouteOnlineLib || !tt.HasText("在线媒体库管理") {
 		t.Fatalf("online-lib path=%q texts=%v", a.router.Path(), tt.Texts())
 	}
 
@@ -349,5 +353,240 @@ func TestConvertFolderToLibPrefillsLibraryDialog(t *testing.T) {
 	}
 	if a.router.Path() != RouteLocalLib {
 		t.Fatalf("path = %q, want %q", a.router.Path(), RouteLocalLib)
+	}
+}
+
+// TestGatewayWrappingAndCrossSourceFailover verifies that remote PlaySources are routed
+// through the in-process gateway and failures advance cross-source routeWalk while preserving resume position.
+func TestGatewayWrappingAndCrossSourceFailover(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+	a.startGateway()
+
+	item1 := core.Item{Ref: core.ItemRef{Source: "fnos:s1", Kind: core.KindMovie, ID: "v1"}, Title: "沙丘", Playable: true}
+	item2 := core.Item{Ref: core.ItemRef{Source: "alist:s2", Kind: core.KindMovie, ID: "/movies/dune.mp4"}, Title: "沙丘", Playable: true}
+
+	// 1. Gateway wrapping replaces external URL with loopback proxy URL and strips raw Headers.
+	src := &core.PlaySource{
+		Ref:     item1.Ref,
+		Title:   "沙丘",
+		URL:     "https://nas.example.com/dune.mp4",
+		Kind:    core.StreamMP4,
+		Headers: map[string]string{"Authorization": "Bearer abc"},
+	}
+	a.wrapPlaySourceWithGateway(src, item1)
+	if a.activeGatewayRouteID == "" || src.URL == "https://nas.example.com/dune.mp4" {
+		t.Fatalf("expected gateway proxy URL, got url=%q route=%q", src.URL, a.activeGatewayRouteID)
+	}
+	if len(src.Headers) != 0 {
+		t.Fatalf("expected raw headers cleared after gateway registration, got %v", src.Headers)
+	}
+
+	// 2. Cross-source routeWalk switches to alt source on failure and carries forward resume progress.
+	a.altSources = []core.SourceHit{
+		{SourceID: "fnos:s1", SourceName: "飞牛", Item: item1},
+		{SourceID: "alist:s2", SourceName: "Alist", Item: item2},
+	}
+	a.beginRouteWalk(false)
+	q := core.NewQueue([]core.Item{item1}, 0)
+	sess := core.NewPlaybackSession()
+	gen := sess.BeginResolve(q)
+	sess.SetResolved(gen, &core.PlaySource{Ref: item1.Ref, Title: "沙丘", URL: "https://bad.example.com/1.mp4", Kind: core.StreamMP4})
+	a.playerState.Session = sess
+	a.playerState.Snap.Position = 95
+
+	a.handlePlaybackFailure("connection reset")
+
+	if a.routeWalk.hops != 1 {
+		t.Fatalf("expected routeWalk hops=1, got %d", a.routeWalk.hops)
+	}
+	if got := a.history.ResumePosition(item2.Ref); got <= 0 {
+		t.Fatalf("expected resume position forwarded to alt source, got %v", got)
+	}
+	if _, _, ok := a.sourceMemory.Preferred(core.WorkMemoryKey(item1)); ok {
+		t.Fatal("failed playback must not promote preferred source")
+	}
+}
+
+func TestIPTVEditFlowHeadless(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXTINF:-1 tvg-id=\"c1\" group-title=\"央视\",CCTV-1\nhttp://example.com/1.m3u8\n#EXTINF:-1 tvg-id=\"c2\" group-title=\"卫视\",湖南卫视\nhttp://example.com/2.m3u8\n"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+
+	a.iptvMgr.SetSubscriptions([]iptv.Subscription{{
+		ID:      "sub1",
+		Name:    "测试订阅",
+		URL:     srv.URL,
+		Enabled: true,
+	}})
+	if err := a.iptvMgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	a.syncIPTVListFromManager()
+	if len(a.iptvList.Channels) != 2 {
+		t.Fatalf("expected 2 channels, got %d", len(a.iptvList.Channels))
+	}
+	chID := a.iptvList.Channels[0].Ref.ID
+
+	tt := ui.NewTester(a.view, 1180, 1280)
+	if err := tt.Click("IPTV"); err != nil {
+		t.Fatalf("click IPTV: %v", err)
+	}
+	tt.Advance(1e9)
+
+	// 1. Toggle edit mode
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("click edit mode: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.iptvList.ManageMode {
+		t.Fatal("expected ManageMode=true after clicking iptv-edit-mode")
+	}
+
+	// 2. Click per-channel edit button (first card's "编辑" button)
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("click ch-edit: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.iptvManage.ChannelModalOpen {
+		t.Fatal("expected ChannelModalOpen=true after clicking ch-edit")
+	}
+	if a.iptvManage.ChannelID != chID {
+		t.Fatalf("ChannelID = %q, want %q", a.iptvManage.ChannelID, chID)
+	}
+
+	// 3. Edit name & group and click save
+	a.iptvManage.ChannelName = "央视一套-改"
+	a.iptvManage.ChannelGroup = "精选"
+	tt.Advance(1e9)
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("click iptv-ch-save: %v", err)
+	}
+	tt.Advance(1e9)
+	if a.iptvManage.ChannelModalOpen {
+		t.Fatal("expected ChannelModalOpen=false after save")
+	}
+	if !tt.HasText("央视一套-改") {
+		t.Fatalf("expected updated channel name in UI, texts=%v", tt.Texts())
+	}
+
+	// 4. Open group manager modal and verify it renders
+	if err := tt.Click("分组"); err != nil {
+		t.Fatalf("click 分组: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.iptvManage.GroupsOpen || !tt.HasText("IPTV 分组管理") {
+		t.Fatalf("expected IPTV 分组管理 modal open, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("click 关闭: %v", err)
+	}
+	tt.Advance(1e9)
+	if a.iptvManage.GroupsOpen {
+		t.Fatal("expected GroupsOpen=false after close")
+	}
+
+	// 5. Open subscription manager modal and verify it renders
+	if err := tt.Click("管理订阅"); err != nil {
+		t.Fatalf("click 管理订阅: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.iptvManage.SubsOpen || !tt.HasText("IPTV 上游订阅管理") {
+		t.Fatalf("expected IPTV 上游订阅管理 modal open, texts=%v", tt.Texts())
+	}
+}
+
+func TestOnlineLibModalAddAndEditHeadless(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+
+	tt := ui.NewTester(a.view, 1180, 1280)
+	if err := tt.Click("在线媒体库"); err != nil {
+		t.Fatalf("click 在线媒体库: %v", err)
+	}
+	tt.Advance(1e9)
+
+	// 1. Open add modal
+	if err := tt.Click("接入媒体服务器"); err != nil {
+		t.Fatalf("click 接入媒体服务器: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.onlineLibState.ShowAdd || !tt.HasText("接入在线媒体服务器") {
+		t.Fatalf("expected add modal open, texts=%v", tt.Texts())
+	}
+
+	// 2. Add WebDAV server via modal
+	a.onlineLibState.NewKind = "webdav"
+	a.onlineLibState.NewName = "家里NAS"
+	a.onlineLibState.NewURL = "http://127.0.0.1:5244/dav"
+	a.onlineLibState.NewUser = "admin"
+	tt.Advance(1e9)
+	if err := tt.Click("保存接入"); err != nil {
+		t.Fatalf("click 保存接入: %v", err)
+	}
+	tt.Advance(1e9)
+	if a.onlineLibState.ShowAdd || len(a.onlineLibs) != 1 || !tt.HasText("家里NAS") {
+		t.Fatalf("expected server added, libs=%+v texts=%v", a.onlineLibs, tt.Texts())
+	}
+
+	// 3. Click edit on the server row
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("click 编辑: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.onlineLibState.ShowAdd || a.onlineLibState.EditingID == "" || !tt.HasText("编辑在线媒体服务器") {
+		t.Fatalf("expected edit modal open, state=%+v texts=%v", a.onlineLibState, tt.Texts())
+	}
+
+	// 4. Update name & URL and save
+	a.onlineLibState.NewName = "客厅WebDAV"
+	a.onlineLibState.NewURL = "http://127.0.0.1:5245/dav"
+	tt.Advance(1e9)
+	if err := tt.Click("保存修改"); err != nil {
+		t.Fatalf("click 保存修改: %v", err)
+	}
+	tt.Advance(1e9)
+	if a.onlineLibState.ShowAdd || a.onlineLibs[0].Name != "客厅WebDAV" || a.onlineLibs[0].BaseURL != "http://127.0.0.1:5245/dav" {
+		t.Fatalf("expected updated server, libs=%+v", a.onlineLibs)
+	}
+	if !tt.HasText("客厅WebDAV") {
+		t.Fatalf("expected updated name in UI, texts=%v", tt.Texts())
+	}
+}
+
+func TestSettingsShortcutsMovedAndModalHeadless(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp("0.1.0-test", dir, filepath.Join(dir, "cache"), logx.Open("-"))
+	t.Cleanup(func() { a.shutdown() })
+
+	tt := ui.NewTester(a.view, 1180, 1280)
+	if tt.HasText("快捷操作与键盘导航") {
+		t.Fatal("expected home page not to show 快捷操作与键盘导航")
+	}
+
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("click 设置: %v", err)
+	}
+	tt.Advance(1e9)
+	if !tt.HasText("快捷操作与键盘导航") || !tt.HasText("编辑快捷键") {
+		t.Fatalf("expected shortcuts guide and 编辑快捷键 button in settings, texts=%v", tt.Texts())
+	}
+	if tt.HasText("播放快捷键设置") {
+		t.Fatal("expected shortcuts editor modal to be closed initially")
+	}
+
+	if err := tt.Click("编辑快捷键"); err != nil {
+		t.Fatalf("click 编辑快捷键: %v", err)
+	}
+	tt.Advance(1e9)
+	if !a.shortcutsModalOpen || !tt.HasText("播放快捷键设置") || !tt.HasText("恢复默认") {
+		t.Fatalf("expected shortcuts modal open, open=%v texts=%v", a.shortcutsModalOpen, tt.Texts())
 	}
 }

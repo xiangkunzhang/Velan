@@ -49,12 +49,27 @@ func NormalizeWorkTitle(title string) string {
 	return b.String()
 }
 
-// AggregateSearch concurrently queries all adapters and merges same-title works.
+// AggregateSearch concurrently queries all adapters (bounded by SearchInteractiveLimit)
+// and merges same-title works.
 func AggregateSearch(ctx context.Context, keyword string, adapters []SearchAdapter) []AggregatedWork {
+	return AggregateSearchWithCache(ctx, keyword, adapters, nil)
+}
+
+// AggregateSearchWithCache runs bounded concurrent searches while skipping sources
+// on cooldown and recording per-source outcomes in cache when non-nil.
+func AggregateSearchWithCache(ctx context.Context, keyword string, adapters []SearchAdapter, cache *SearchCache) []AggregatedWork {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" || len(adapters) == 0 {
 		return nil
 	}
+	if cache != nil {
+		if hit, ok := cache.Get(kw); ok {
+			return hit
+		}
+	}
+
+	scopedCtx, cancel := WithCancelScope(ctx)
+	defer cancel()
 
 	type adapterRes struct {
 		adapter SearchAdapter
@@ -66,12 +81,27 @@ func AggregateSearch(ctx context.Context, keyword string, adapters []SearchAdapt
 		if ad.Search == nil {
 			continue
 		}
+		if cache != nil && cache.IsSourceOnCooldown(ad.SourceID) {
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, a SearchAdapter) {
 			defer wg.Done()
-			items, err := a.Search(ctx, kw)
+			release, err := acquireSearchSlot(scopedCtx, interactiveSearchSlots)
 			if err != nil {
 				return
+			}
+			defer release()
+
+			items, err := a.Search(scopedCtx, kw)
+			if err != nil {
+				if cache != nil && scopedCtx.Err() == nil {
+					cache.MarkSourceFailed(a.SourceID)
+				}
+				return
+			}
+			if cache != nil {
+				cache.ClearSourceFailure(a.SourceID)
 			}
 			results[idx] = adapterRes{adapter: a, items: items}
 		}(i, ad)
@@ -118,6 +148,9 @@ func AggregateSearch(ctx context.Context, keyword string, adapters []SearchAdapt
 	out := make([]AggregatedWork, 0, len(order))
 	for _, k := range order {
 		out = append(out, *byKey[k])
+	}
+	if cache != nil && scopedCtx.Err() == nil && len(out) > 0 {
+		cache.Set(kw, out)
 	}
 	return out
 }

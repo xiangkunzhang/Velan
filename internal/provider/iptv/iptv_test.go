@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +160,57 @@ func TestNowAndNextHitsByTVGID(t *testing.T) {
 	cur, _ := store.NowAndNext("cctv1", "完全不同的名字", now)
 	if cur == nil || cur.Title != "新闻联播" {
 		t.Fatalf("cur=%+v, want 新闻联播", cur)
+	}
+}
+
+func TestProbeGroupStoresPerLineLatencyAndPrefersFastest(t *testing.T) {
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer deadSrv.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fastSrv.Close()
+
+	m := NewManager(t.TempDir(), nil)
+	m.mu.Lock()
+	m.channels = []Channel{{
+		ID:     "ch1",
+		Number: 1,
+		Name:   "CCTV-1",
+		Group:  "央视",
+		Lines: []core.Line{
+			{ID: "l1", Label: "线路 1", URL: deadSrv.URL + "/live.ts"},
+			{ID: "l2", Label: "线路 2", URL: slowSrv.URL + "/live.ts"},
+			{ID: "l3", Label: "线路 3", URL: fastSrv.URL + "/live.ts"},
+		},
+	}}
+	m.mu.Unlock()
+
+	m.ProbeGroup(context.Background(), "", 2, nil)
+	src, err := m.Resolve(context.Background(), core.ItemRef{Source: SourceID, Kind: core.KindChannel, ID: "ch1"}, core.ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(src.Lines) != 3 {
+		t.Fatalf("expected 3 lines, got %d", len(src.Lines))
+	}
+	// Fastest live line (线路 3) must be selected first, and failed line (线路 1) must be marked fail and placed last.
+	if src.Lines[0].ID != "l3" {
+		t.Fatalf("expected fastest live line l3 first, got %s (%+v)", src.Lines[0].ID, src.Lines)
+	}
+	if !strings.HasPrefix(src.Lines[0].Probe, "ok:") {
+		t.Fatalf("expected ok probe on l3, got %q", src.Lines[0].Probe)
+	}
+	if src.Lines[2].ID != "l1" || !strings.HasPrefix(src.Lines[2].Probe, "fail:") {
+		t.Fatalf("expected failed line l1 last with fail probe, got %+v", src.Lines[2])
 	}
 }

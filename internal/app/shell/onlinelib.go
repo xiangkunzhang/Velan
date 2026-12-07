@@ -15,10 +15,7 @@ import (
 	"github.com/xiangkunzhang/Velan/internal/infra/safego"
 	"github.com/xiangkunzhang/Velan/internal/provider/local"
 	msconfig "github.com/xiangkunzhang/Velan/internal/provider/mediaserver"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/alist"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/fnos"
 	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/jfemby"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/webdav"
 )
 
 func (a *App) initOnlineLibs() {
@@ -58,44 +55,60 @@ func (a *App) findOnlineLib(id string) (msconfig.ServerEntry, bool) {
 	return msconfig.ServerEntry{}, false
 }
 
-func (a *App) onlineLibClientConfig(srv msconfig.ServerEntry) (sourceID, baseURL, user, pass, token string) {
-	sourceID = string(srv.Kind) + ":" + srv.ID
-	baseURL = strings.TrimRight(strings.TrimSpace(srv.BaseURL), "/")
-	user = srv.Username
-	if sec, err := msconfig.LoadSecret(nil, srv.ID); err == nil {
-		pass = sec.Password
-		token = sec.Token
+func (a *App) openOnlineSource(srv msconfig.ServerEntry) (core.MediaSource, error) {
+	var sec msconfig.Secret
+	if s, err := msconfig.LoadSecret(nil, srv.ID); err == nil {
+		sec = s
 	}
-	return sourceID, baseURL, user, pass, token
+	return msconfig.OpenSource(srv, sec)
 }
 
 func (a *App) pingOnlineLib(ctx context.Context, srv msconfig.ServerEntry) (time.Duration, error) {
-	srcID, base, user, pass, tok := a.onlineLibClientConfig(srv)
-	switch srv.Kind {
-	case msconfig.KindFnOS:
-		cl, err := fnos.New(fnos.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return 0, err
-		}
-		return cl.Ping(ctx)
-	case msconfig.KindAlist:
-		cl, err := alist.New(alist.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return 0, err
-		}
-		return cl.Ping(ctx)
-	case msconfig.KindWebDAV:
-		cl, err := webdav.New(webdav.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return 0, err
-		}
-		return cl.Ping(ctx)
-	default:
-		return 0, fmt.Errorf("unsupported kind %q", srv.Kind)
+	src, err := a.openOnlineSource(srv)
+	if err != nil {
+		return 0, err
+	}
+	if !src.Can(core.CapPing) {
+		return 0, core.ErrUnsupported
+	}
+	return src.Ping(ctx)
+}
+
+func (a *App) onlineLibManageActions() onlinelib.ManageActions {
+	return onlinelib.ManageActions{
+		Actions: onlinelib.Actions{
+			OnAddServer:    a.addOnlineLibServer,
+			OnUpdateServer: a.updateOnlineLibServer,
+			OnSelectServer: a.selectOnlineLibServer,
+			OnRemoveServer: a.removeOnlineLibServer,
+			OnOpenItem:     a.openOnlineLibItem,
+		},
+		OnBrowseOnlineLib: func(serverID string) {
+			a.selectOnlineLibServer(serverID)
+			a.router.Push(RouteOnlineLib + "/" + serverID)
+		},
+		OnBrowseJFEmby: func(serverID string) {
+			a.router.Push(RouteMediaServer + "/" + serverID)
+		},
+		OnRemoveJFEmby: a.removeMediaServer,
+		OnUpdateJFEmby: a.updateJFEmbyServer,
 	}
 }
 
-func (a *App) renderOnlineLibRoute(c *ui.Context) {
+func (a *App) renderOnlineLibManageRoute(c *ui.Context) {
+	pal := theme.ResolvePalette(c.Theme(), a.settings.ThemeName)
+	onlinelib.ManageView(c, pal, &a.onlineLibState, a.servers, a.onlineLibManageActions())
+}
+
+func (a *App) renderOnlineLibModal(c *ui.Context) {
+	pal := theme.ResolvePalette(c.Theme(), a.settings.ThemeName)
+	onlinelib.RenderModal(c, pal, &a.onlineLibState, a.onlineLibManageActions())
+}
+
+func (a *App) renderOnlineLibBrowseRoute(c *ui.Context, serverID string) {
+	if serverID != "" && a.onlineLibState.SelectedID != serverID {
+		a.selectOnlineLibServer(serverID)
+	}
 	pal := theme.ResolvePalette(c.Theme(), a.settings.ThemeName)
 	onlinelib.View(c, pal, &a.onlineLibState, onlinelib.Actions{
 		OnAddServer:    a.addOnlineLibServer,
@@ -126,6 +139,13 @@ func (a *App) renderOnlineLibRoute(c *ui.Context) {
 		OnSearch:   a.searchOnlineLib,
 		OnOpenItem: a.openOnlineLibItem,
 	})
+}
+
+func (a *App) onlineLibTitle(serverID string) string {
+	if srv, ok := a.findOnlineLib(serverID); ok && srv.Name != "" {
+		return srv.Name
+	}
+	return "在线媒体库"
 }
 
 func (a *App) addOnlineLibServer(name string, kind msconfig.ServerKind, baseURL, user, pass string) {
@@ -179,6 +199,68 @@ func (a *App) addOnlineLibServer(name string, kind msconfig.ServerKind, baseURL,
 	a.selectOnlineLibServer(entry.ID)
 }
 
+func (a *App) updateOnlineLibServer(serverID, name string, kind msconfig.ServerKind, baseURL, user, pass string) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		a.onlineLibState.StatusMsg = "请填写服务器地址"
+		return
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		trimmedName = strings.ToUpper(string(kind)) + " 媒体库"
+	}
+	for i := range a.onlineLibs {
+		if a.onlineLibs[i].ID == serverID {
+			a.onlineLibs[i].Name = trimmedName
+			if kind != "" {
+				a.onlineLibs[i].Kind = kind
+			}
+			a.onlineLibs[i].BaseURL = base
+			a.onlineLibs[i].Username = strings.TrimSpace(user)
+			break
+		}
+	}
+	if pass != "" {
+		if err := msconfig.SaveSecret(nil, serverID, msconfig.Secret{Password: pass}); err != nil {
+			a.logger.Printf("onlinelib save secret: %v", err)
+		}
+	}
+	a.onlineLibsStore.Put(a.onlineLibs)
+	a.onlineLibState.Servers = append([]msconfig.ServerEntry(nil), a.onlineLibs...)
+	a.onlineLibState.StatusMsg = ""
+	if a.onlineLibState.SelectedID == serverID {
+		a.selectOnlineLibServer(serverID)
+	}
+}
+
+func (a *App) updateJFEmbyServer(serverID, name, baseURL string) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		a.onlineLibState.StatusMsg = "请填写服务器地址"
+		return
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	trimmedName := strings.TrimSpace(name)
+	for i := range a.servers {
+		if a.servers[i].ID == serverID {
+			if trimmedName != "" {
+				a.servers[i].Name = trimmedName
+			}
+			a.servers[i].BaseURL = base
+			break
+		}
+	}
+	if a.serversStore != nil {
+		a.serversStore.Put(a.servers)
+	}
+	a.onlineLibState.StatusMsg = ""
+}
+
 func (a *App) removeOnlineLibServer(serverID string) {
 	kept := a.onlineLibs[:0]
 	for _, s := range a.onlineLibs {
@@ -218,46 +300,16 @@ func (a *App) loadOnlineLibDir(srv msconfig.ServerEntry, remotePath string) {
 	a.onlineLibState.Loading = true
 	a.onlineLibState.StatusMsg = ""
 	a.onlineLibState.CurrentPath = remotePath
-	srcID, base, user, pass, tok := a.onlineLibClientConfig(srv)
 
 	safego.Go("ol-load-dir", a.logger.Printf, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		var items []core.Item
-		var err error
 		start := time.Now()
-		switch srv.Kind {
-		case msconfig.KindFnOS:
-			var cl *fnos.Client
-			cl, err = fnos.New(fnos.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				if tok == "" && (user != "" || pass != "") {
-					_ = cl.Login(ctx)
-				}
-				items, err = cl.ListItems(ctx, 1, 80)
-			}
-		case msconfig.KindAlist:
-			var cl *alist.Client
-			cl, err = alist.New(alist.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				if tok == "" && (user != "" || pass != "") {
-					_ = cl.Login(ctx)
-				}
-				if remotePath == "" {
-					remotePath = "/"
-				}
-				items, err = cl.Browse(ctx, remotePath)
-			}
-		case msconfig.KindWebDAV:
-			var cl *webdav.Client
-			cl, err = webdav.New(webdav.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				if remotePath == "" {
-					remotePath = "/"
-				}
-				items, err = cl.Browse(ctx, remotePath)
-			}
+		src, err := a.openOnlineSource(srv)
+		if err == nil {
+			items, err = src.Browse(ctx, remotePath)
 		}
 		lat := time.Since(start)
 
@@ -294,45 +346,18 @@ func (a *App) searchOnlineLib(query string) {
 	}
 	a.onlineLibState.Loading = true
 	a.onlineLibState.StatusMsg = ""
-	srcID, base, user, pass, tok := a.onlineLibClientConfig(srv)
 
 	safego.Go("ol-search", a.logger.Printf, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		var items []core.Item
-		var err error
-		switch srv.Kind {
-		case msconfig.KindFnOS:
-			var cl *fnos.Client
-			cl, err = fnos.New(fnos.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				if tok == "" && (user != "" || pass != "") {
-					_ = cl.Login(ctx)
-				}
-				items, err = cl.Search(ctx, kw)
-			}
-		case msconfig.KindAlist:
-			var cl *alist.Client
-			cl, err = alist.New(alist.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				if tok == "" && (user != "" || pass != "") {
-					_ = cl.Login(ctx)
-				}
-				items, err = cl.Search(ctx, kw)
-			}
-		case msconfig.KindWebDAV:
-			var cl *webdav.Client
-			cl, err = webdav.New(webdav.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-			if err == nil {
-				all, berr := cl.Browse(ctx, a.onlineLibState.CurrentPath)
-				err = berr
-				low := strings.ToLower(kw)
-				for _, it := range all {
-					if strings.Contains(strings.ToLower(it.Title), low) {
-						items = append(items, it)
-					}
-				}
+		src, err := a.openOnlineSource(srv)
+		if err == nil {
+			if !src.Can(core.CapSearch) {
+				err = core.ErrUnsupported
+			} else {
+				items, err = src.Search(ctx, kw)
 			}
 		}
 
@@ -420,35 +445,14 @@ func (a *App) resolveOnlineLibSource(ctx context.Context, it core.Item) (*core.P
 	if !ok {
 		return nil, fmt.Errorf("未找到在线媒体源 %s", it.Ref.Source)
 	}
-	srcID, base, user, pass, tok := a.onlineLibClientConfig(srv)
-	switch srv.Kind {
-	case msconfig.KindFnOS:
-		cl, err := fnos.New(fnos.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return nil, err
-		}
-		if tok == "" && (user != "" || pass != "") {
-			_ = cl.Login(ctx)
-		}
-		return cl.ResolvePlay(ctx, it.Ref.ID, it.Title)
-	case msconfig.KindAlist:
-		cl, err := alist.New(alist.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return nil, err
-		}
-		if tok == "" && (user != "" || pass != "") {
-			_ = cl.Login(ctx)
-		}
-		return cl.ResolvePlay(ctx, it.Ref.ID)
-	case msconfig.KindWebDAV:
-		cl, err := webdav.New(webdav.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-		if err != nil {
-			return nil, err
-		}
-		return cl.ResolvePlay(it.Ref.ID, it.Title), nil
-	default:
-		return nil, fmt.Errorf("不支持的媒体源类型: %s", srv.Kind)
+	src, err := a.openOnlineSource(srv)
+	if err != nil {
+		return nil, err
 	}
+	if !src.Can(core.CapResolve) {
+		return nil, core.ErrUnsupported
+	}
+	return src.ResolvePlay(ctx, it)
 }
 
 func (a *App) homeSourceCards() []home.SourceCard {

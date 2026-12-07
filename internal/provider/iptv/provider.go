@@ -58,6 +58,7 @@ type Manager struct {
 	groups       []string
 	overrides    Overrides
 	probeResults map[string]ProbeResult
+	lineProbes   map[string]ProbeResult // channelID + "\x00" + lineID -> ProbeResult
 	epg          *EPGStore
 	lastLineIDs  map[string]string // channelID -> last successful line ID
 }
@@ -69,6 +70,7 @@ func NewManager(cacheDir string, subs []Subscription) *Manager {
 		client:       &http.Client{Timeout: 20 * time.Second},
 		subs:         append([]Subscription(nil), subs...),
 		probeResults: make(map[string]ProbeResult),
+		lineProbes:   make(map[string]ProbeResult),
 		epg:          NewEPGStore(),
 		lastLineIDs:  make(map[string]string),
 	}
@@ -258,19 +260,71 @@ func (m *Manager) Resolve(_ context.Context, ref core.ItemRef, opts core.Resolve
 	if preferredLine == "" {
 		preferredLine = m.lastLineIDs[ref.ID]
 	}
-	m.mu.RUnlock()
 
 	if found == nil || len(found.Lines) == 0 {
+		m.mu.RUnlock()
 		return nil, errors.New("未找到该电视频道或无可用线路")
 	}
 
-	// Reorder lines so preferredLine (remembered working line or requested line) is first.
-	lines := append([]core.Line(nil), found.Lines...)
+	// Attach per-line probe statuses and pick the best line.
+	lines := make([]core.Line, len(found.Lines))
+	type lineScore struct {
+		idx     int
+		alive   bool
+		tested  bool
+		latency int64
+	}
+	scores := make([]lineScore, len(found.Lines))
+	for i, ln := range found.Lines {
+		lines[i] = ln
+		sc := lineScore{idx: i, latency: 1 << 60}
+		if m.lineProbes != nil {
+			if pr, ok := m.lineProbes[ref.ID+"\x00"+ln.ID]; ok {
+				sc.tested = true
+				sc.alive = pr.Alive
+				sc.latency = pr.LatencyMS
+				if pr.Alive {
+					lines[i].Probe = fmt.Sprintf("ok:%dms", pr.LatencyMS)
+				} else {
+					lines[i].Probe = "fail:" + pr.Err
+				}
+			}
+		}
+		scores[i] = sc
+	}
+	m.mu.RUnlock()
+
+	// If remembered line explicitly failed in the latest probe, ignore it so a live line wins.
+	if opts.LineID == "" && preferredLine != "" {
+		for i, ln := range lines {
+			if ln.ID == preferredLine && scores[i].tested && !scores[i].alive {
+				preferredLine = ""
+				break
+			}
+		}
+	}
+
+	// Reorder: preferredLine first if set, otherwise alive lines (lowest latency first),
+	// then untested lines, then explicitly failed lines.
+	bestIdx := 0
 	if preferredLine != "" {
 		for i, ln := range lines {
-			if ln.ID == preferredLine && i > 0 {
-				lines[0], lines[i] = lines[i], lines[0]
+			if ln.ID == preferredLine {
+				bestIdx = i
 				break
+			}
+		}
+		if bestIdx > 0 {
+			lines[0], lines[bestIdx] = lines[bestIdx], lines[0]
+		}
+	} else {
+		for i := 0; i < len(lines); i++ {
+			for j := i + 1; j < len(lines); j++ {
+				if lineRankBetter(scores[j].alive, scores[j].tested, scores[j].latency,
+					scores[i].alive, scores[i].tested, scores[i].latency) {
+					lines[i], lines[j] = lines[j], lines[i]
+					scores[i], scores[j] = scores[j], scores[i]
+				}
 			}
 		}
 	}
@@ -364,4 +418,20 @@ func (m *Manager) fetchResource(ctx context.Context, rawURL, cacheName string, t
 func hashStr(s string) string {
 	sum := sha1.Sum([]byte(s + strconv.Itoa(time.Now().YearDay())))
 	return hex.EncodeToString(sum[:8])
+}
+
+func lineRankBetter(aAlive, aTested bool, aLat int64, bAlive, bTested bool, bLat int64) bool {
+	if aAlive != bAlive {
+		return aAlive
+	}
+	if aAlive && bAlive {
+		return aLat < bLat
+	}
+	// Neither is alive: prefer untested over explicitly failed.
+	aFailed := aTested && !aAlive
+	bFailed := bTested && !bAlive
+	if aFailed != bFailed {
+		return !aFailed
+	}
+	return false
 }

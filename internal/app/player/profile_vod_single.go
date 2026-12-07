@@ -2,6 +2,7 @@ package player
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xiangkunzhang/Velan/internal/app/theme"
@@ -178,6 +179,16 @@ func renderVODBottomBar(c *ui.Context, st *PlayerViewState, onRandomNext func())
 					onRandomNext()
 				}
 			}
+			if st.HasSkipKey {
+				skipLabel := "片头/尾"
+				if st.SkipConfig.Enabled && (st.SkipConfig.IntroSec > 0 || st.SkipConfig.OutroSec > 0) {
+					skipLabel = fmt.Sprintf("跳过 %ds/%ds", int(st.SkipConfig.IntroSec), int(st.SkipConfig.OutroSec))
+				}
+				if pillBtn(c, "skip-btn", skipLabel, st.SkipConfig.Enabled || st.ActiveMenu == "skip").Clicked() {
+					st.Touch(c.Now())
+					toggleMenu(st, "skip")
+				}
+			}
 			spdLabel := fmt.Sprintf("%.2gx", st.Snap.Speed)
 			if st.Snap.Speed <= 0 {
 				spdLabel = "1x"
@@ -271,6 +282,45 @@ func (p *VODSingleProfile) SideOrOverlay(c *ui.Context, st *PlayerViewState) {
 
 func (p *VODSingleProfile) BindShortcuts(c *ui.Context, st *PlayerViewState) {
 	touch := func() { st.Touch(c.Now()) }
+	canSeek := func() bool {
+		if st.Snap.Duration <= 0 {
+			return false
+		}
+		if st.Session != nil && st.Session.Source != nil && st.Session.Source.Live {
+			return false
+		}
+		return true
+	}
+
+	// Long-press Right arrow temporarily boosts playback speed to 2.0x.
+	now := c.Now()
+	if !c.FocusTakesText() && canSeek() && c.Shortcut(0, ui.KeyRight) && c.ShortcutRepeated() {
+		if !st.HoldBoostActive {
+			prev := st.Snap.Speed
+			if prev <= 0 {
+				prev = 1.0
+			}
+			st.HoldBoostActive = true
+			st.HoldBoostPrevSpeed = prev
+			if st.OnSpeed != nil {
+				st.OnSpeed(2.0)
+			}
+			st.ShowOSD(now, "2.0x 快进中")
+		}
+		st.HoldBoostUntil = now.Add(220 * time.Millisecond)
+		c.After(220 * time.Millisecond)
+	} else if st.HoldBoostActive && (!c.KeyDown(ui.KeyRight) || now.After(st.HoldBoostUntil)) {
+		prev := st.HoldBoostPrevSpeed
+		if prev <= 0 {
+			prev = 1.0
+		}
+		st.HoldBoostActive = false
+		if st.OnSpeed != nil {
+			st.OnSpeed(prev)
+		}
+		st.ShowOSD(now, fmt.Sprintf("恢复 %.2gx", prev))
+	}
+
 	BindShortcutsFromKeymap(c, st.Shortcuts, map[core.Action]func(){
 		core.ActionPlayPause: func() {
 			touch()
@@ -280,31 +330,34 @@ func (p *VODSingleProfile) BindShortcuts(c *ui.Context, st *PlayerViewState) {
 		},
 		core.ActionSeekBack5: func() {
 			touch()
-			if st.OnSeekRel != nil {
+			if canSeek() && st.OnSeekRel != nil {
 				st.OnSeekRel(-5)
 			}
 		},
 		core.ActionSeekFwd5: func() {
+			if st.HoldBoostActive {
+				return
+			}
 			touch()
-			if st.OnSeekRel != nil {
+			if canSeek() && st.OnSeekRel != nil {
 				st.OnSeekRel(5)
 			}
 		},
 		core.ActionSeekBack10: func() {
 			touch()
-			if st.OnSeekRel != nil {
+			if canSeek() && st.OnSeekRel != nil {
 				st.OnSeekRel(-10)
 			}
 		},
 		core.ActionSeekFwd10: func() {
 			touch()
-			if st.OnSeekRel != nil {
+			if canSeek() && st.OnSeekRel != nil {
 				st.OnSeekRel(10)
 			}
 		},
 		core.ActionSeekBack30: func() {
 			touch()
-			if st.OnSeekRel != nil {
+			if canSeek() && st.OnSeekRel != nil {
 				st.OnSeekRel(-30)
 			}
 		},
@@ -439,6 +492,8 @@ func renderPopupMenuAt(c *ui.Context, st *PlayerViewState, bottomOff float32) {
 	switch st.ActiveMenu {
 	case "speed":
 		menuW, rightOff = 156, 176
+	case "skip":
+		menuW, rightOff = 264, 210
 	case "audio":
 		menuW, rightOff = 220, 132
 	case "sub":
@@ -452,6 +507,48 @@ func renderPopupMenuAt(c *ui.Context, st *PlayerViewState, bottomOff float32) {
 		Padding(6, 8).Radius(10).Background(ui.RGBA(20, 22, 28, 0.96)).
 		Border(1, ui.RGBA(255, 255, 255, 0.12)).Gap(4).Children(func() {
 		switch st.ActiveMenu {
+		case "skip":
+			cfg := st.SkipConfig
+			onLabel := "启用自动跳过：关"
+			if cfg.Enabled {
+				onLabel = "启用自动跳过：开"
+			}
+			if menuRow(c, "skip-toggle", onLabel, cfg.Enabled).Clicked() && st.OnUpdateSkip != nil {
+				cfg.Enabled = !cfg.Enabled
+				st.OnUpdateSkip(cfg)
+			}
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(4, 6).Gap(6).Children(func() {
+				ui.Text(c, fmt.Sprintf("片头 %ds", int(cfg.IntroSec))).FontSize(12).TextColor(white).Grow(1)
+				if menuRow(c, "skip-in-m", "-5s", false).Clicked() && st.OnUpdateSkip != nil {
+					cfg.IntroSec = max(0, cfg.IntroSec-5)
+					cfg.Enabled = true
+					st.OnUpdateSkip(cfg)
+				}
+				if menuRow(c, "skip-in-p", "+5s", false).Clicked() && st.OnUpdateSkip != nil {
+					cfg.IntroSec += 5
+					cfg.Enabled = true
+					st.OnUpdateSkip(cfg)
+				}
+				if st.Snap.Position > 0 && menuRow(c, "skip-in-cur", "当前", false).Clicked() && st.OnUpdateSkip != nil {
+					cfg.IntroSec = float64(int(st.Snap.Position))
+					cfg.Enabled = true
+					st.OnUpdateSkip(cfg)
+				}
+			})
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(4, 6).Gap(6).Children(func() {
+				ui.Text(c, fmt.Sprintf("片尾 %ds", int(cfg.OutroSec))).FontSize(12).TextColor(white).Grow(1)
+				if menuRow(c, "skip-out-m", "-5s", false).Clicked() && st.OnUpdateSkip != nil {
+					cfg.OutroSec = max(0, cfg.OutroSec-5)
+					cfg.Enabled = true
+					st.OnUpdateSkip(cfg)
+				}
+				if menuRow(c, "skip-out-p", "+5s", false).Clicked() && st.OnUpdateSkip != nil {
+					cfg.OutroSec += 5
+					cfg.Enabled = true
+					st.OnUpdateSkip(cfg)
+				}
+			})
+			ui.Text(c, "片尾跳过在开启自动下一集且有下集时生效").FontSize(10.5).TextColor(ui.RGBA(255, 255, 255, 0.55)).Padding(2, 6)
 		case "speed":
 			for _, sp := range []struct {
 				v     float64

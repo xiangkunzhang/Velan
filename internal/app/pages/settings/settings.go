@@ -30,14 +30,15 @@ type Actions struct {
 	OnClearCache        func()
 	OnExportDiagnostics func()
 	EditingShortcut     *string
+	ShortcutsModalOpen  *bool
 }
 
 func Page(c *ui.Context, cfg *core.Settings, diag Diagnostics, act Actions) {
 	topPad := float32(20)
 	pal := theme.ResolvePalette(c.Theme(), "")
 	ui.Box(c).Fill().Children(func() {
-		ui.Scroll(c.Key("settings-scroll")).Fill().Padding(topPad, 24, 32, 24).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
+		ui.Scroll(c.Key("settings-scroll")).Fill().Padding(topPad, 32, 32, 32).Children(func() {
+			ui.Column(c).FillWidth().Gap(22).Children(func() {
 // Appearance & theme
 			section(c, "外观与主题", func() {
 				row(c, "主题模式", "支持亮色、暗色或跟随系统外观", func() {
@@ -193,41 +194,87 @@ row(c, "硬件解码", "auto-safe（推荐）或 no（软解）", func() {
 					})
 				})
 
-				// Editable shortcuts with scope-aware conflict detection
-				if act.EditingShortcut != nil && *act.EditingShortcut != "" {
-					editing := *act.EditingShortcut
-					for _, k := range c.KeysDown() {
-						if k == ui.KeyEscape {
-							*act.EditingShortcut = ""
-							break
-						}
-						if spec, ok := player.FormatShortcut(c.Modifiers(), k); ok {
-							if cfg.Shortcuts == nil {
-								cfg.Shortcuts = core.DefaultShortcuts()
-							}
-							cfg.Shortcuts[editing] = spec
-							*act.EditingShortcut = ""
-							if act.OnSave != nil {
-								act.OnSave()
-							}
-							break
-						}
+				section(c, "快捷操作与键盘导航", func() {
+					shortcuts := []struct{ k, desc string }{
+						{"⌘K / Ctrl+K", "呼出全局搜索与命令面板"},
+						{"⌘O", "打开本地视频或音频文件"},
+						{"⌘⇧O", "打开本地文件夹连续播放"},
+						{"⌘U", "打开网络流 URL / M3U8"},
+						{"⌘,", "打开应用设置与外观调节"},
 					}
-				}
-
-				section(c, "快捷键设置", func() {
-					defs := core.DefaultShortcuts()
-					row(c, "重置全部快捷键", "恢复所有播放快捷键为默认键位", func() {
-						if theme.SecondaryButton(c, "cfg-keys-reset", pal, nil, "恢复默认") {
-							cfg.Shortcuts = core.DefaultShortcuts()
-							if act.EditingShortcut != nil {
-								*act.EditingShortcut = ""
-							}
-							if act.OnSave != nil {
-								act.OnSave()
-							}
+					for _, sc := range shortcuts {
+						ui.Row(c).FillWidth().MinHeight(40).AlignItems(ui.Center).Padding(4, 14).Gap(12).Children(func() {
+							ui.Box(c).Padding(3, 8).Radius(6).Background(pal.WashKbd).Shrink(0).Children(func() {
+								ui.Text(c, sc.k).FontSize(11.5).FontWeight(600).TextColor(pal.Text).FontFeatures("tnum")
+							})
+							ui.Text(c, sc.desc).FontSize(13).TextColor(pal.TextBody).Grow(1).SingleLine()
+						})
+					}
+					row(c, "播放快捷键", "自定义播放控制、快进退、截图与倍速等按键", func() {
+						if theme.SecondaryButton(c, "cfg-edit-shortcuts", pal, nil, "编辑快捷键") &&
+							act.ShortcutsModalOpen != nil {
+							*act.ShortcutsModalOpen = true
 						}
 					})
+				})
+			})
+		})
+	})
+}
+
+// RenderShortcutsModal renders the shortcut customization modal overlay.
+func RenderShortcutsModal(c *ui.Context, cfg *core.Settings, act Actions) {
+	if cfg == nil || act.ShortcutsModalOpen == nil || !*act.ShortcutsModalOpen {
+		return
+	}
+	pal := theme.ResolvePalette(c.Theme(), "")
+
+	if act.EditingShortcut != nil && *act.EditingShortcut != "" {
+		editing := *act.EditingShortcut
+		for _, k := range c.KeysDown() {
+			if k == ui.KeyEscape {
+				*act.EditingShortcut = ""
+				break
+			}
+			if spec, ok := player.FormatShortcut(c.Modifiers(), k); ok {
+				if cfg.Shortcuts == nil {
+					cfg.Shortcuts = core.DefaultShortcuts()
+				}
+				cfg.Shortcuts[editing] = spec
+				*act.EditingShortcut = ""
+				if act.OnSave != nil {
+					act.OnSave()
+				}
+				break
+			}
+		}
+	}
+
+	defs := core.DefaultShortcuts()
+	ui.Box(c.Key("cfg-sc-backdrop")).Absolute().Fill().Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
+		ui.Column(c).Width(520).MaxHeight(560).Padding(18, 20).Radius(14).
+			Background(c.Theme().Background).Border(1, pal.Border).Gap(12).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "播放快捷键设置").FontSize(15.5).FontWeight(600).TextColor(pal.Text).Grow(1)
+				if theme.SecondaryButton(c, "cfg-keys-reset", pal, nil, "恢复默认") {
+					cfg.Shortcuts = core.DefaultShortcuts()
+					if act.EditingShortcut != nil {
+						*act.EditingShortcut = ""
+					}
+					if act.OnSave != nil {
+						act.OnSave()
+					}
+				}
+				if theme.SecondaryButton(c, "cfg-sc-close", pal, nil, "关闭") {
+					if act.EditingShortcut != nil {
+						*act.EditingShortcut = ""
+					}
+					*act.ShortcutsModalOpen = false
+				}
+			})
+
+			ui.Scroll(c.Key("cfg-sc-scroll")).FillWidth().MaxHeight(440).Children(func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
 					for _, meta := range core.ShortcutCatalog() {
 						keyStr := ""
 						if cfg.Shortcuts != nil {
@@ -274,10 +321,9 @@ func section(c *ui.Context, title string, body func()) {
 	pal := theme.ResolvePalette(c.Theme(), "")
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.TextMuted)
-		// A section is a panel on the acrylic card: it keeps a hairline and
-		// paints no ground of its own.
-		ui.Column(c).FillWidth().Radius(theme.CardRadius).
-			Border(1, pal.Border).Children(body)
+		// A section groups rows with a subtle translucent wash instead of wireframe borders.
+		ui.Column(c).FillWidth().Padding(4, 4).Radius(theme.CardRadius).
+			Background(pal.WashChip).Children(body)
 	})
 }
 

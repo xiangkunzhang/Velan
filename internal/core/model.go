@@ -64,6 +64,7 @@ type Line struct {
 	URL     string            `json:"url"`
 	Kind    StreamKind        `json:"kind"`
 	Headers map[string]string `json:"headers,omitempty"`
+	Probe   string            `json:"probe,omitempty"` // "" | "ok:<ms>ms" | "fail:<reason>"
 }
 
 // SubtitleTrack describes an external subtitle file or URL.

@@ -125,15 +125,16 @@ type App struct {
 	noticeDismissed map[string]bool
 
 	// Open URL / IPTV subscription modals
-	urlModalOpen    bool
-	urlInput        string
-	urlField        ui.Handle
-	iptvModalOpen   bool
-	iptvSubName     string
-	iptvSubURL      string
-	iptvSubEPG      string
-	editingShortcut string
-	diagNotice      string
+	urlModalOpen       bool
+	urlInput           string
+	urlField           ui.Handle
+	iptvModalOpen      bool
+	iptvSubName        string
+	iptvSubURL         string
+	iptvSubEPG         string
+	editingShortcut    string
+	shortcutsModalOpen bool
+	diagNotice         string
 
 	// Active player
 	mpv                     *mpv.Engine
@@ -157,6 +158,19 @@ type App struct {
 	iptvPrevChannel         string
 	iptvCurChannel          string
 	onPlayer                bool
+
+	// Gateway proxy, 30s stall detection, source health memory, and cross-source routeWalk
+	sourceMemStore       *store.Store[map[string]core.SourceMemoryEntry]
+	sourceMemory         *core.SourceMemory
+	searchCache          *core.SearchCache
+	playbackWait         core.PlaybackWait
+	playbackEnd          core.PlaybackEnd
+	introSkippedEpoch    uint64
+	outroSkippedEpoch    uint64
+	routeWalk            routeWalkState
+	altSources           []core.SourceHit
+	activeGatewayRouteID string
+	recordedPlaySuccess  bool
 }
 
 // Run starts the Velan desktop GUI.
@@ -276,6 +290,7 @@ func NewApp(version, dataDir, cacheDir string, logger *logx.Logger) *App {
 	iptvOvStore, iptvOv := store.Open(filepath.Join(dataDir, "iptv_overrides.json"), iptv.Overrides{})
 	srvStore, srvs := store.Open(filepath.Join(dataDir, "servers.json"), []jfemby.ServerConfig(nil))
 	olStore, olSrvs := store.Open(filepath.Join(dataDir, "online_libs.json"), []msconfig.ServerEntry(nil))
+	smStore, smEntries := store.Open(filepath.Join(dataDir, "source_memory.json"), map[string]core.SourceMemoryEntry(nil))
 
 	reg := core.NewRegistry()
 	loc := local.New()
@@ -304,6 +319,9 @@ func NewApp(version, dataDir, cacheDir string, logger *logx.Logger) *App {
 		servers:            srvs,
 		onlineLibsStore:    olStore,
 		onlineLibs:         olSrvs,
+		sourceMemStore:     smStore,
+		sourceMemory:       core.NewSourceMemory(smEntries),
+		searchCache:        core.NewSearchCache(),
 		msStates:           make(map[string]*mediaserver.State),
 		section:            RouteHome,
 		lastBrowsePath:     RouteHome,
@@ -446,6 +464,13 @@ func (a *App) shutdown() {
 	if a.onlineLibsStore != nil {
 		a.onlineLibsStore.Close()
 	}
+	if a.sourceMemStore != nil {
+		a.sourceMemStore.Close()
+	}
+	if a.activeGatewayRouteID != "" && a.gw != nil {
+		a.gw.UnregisterStream(a.activeGatewayRouteID)
+		a.activeGatewayRouteID = ""
+	}
 	if a.favoritesStore != nil {
 		a.favoritesStore.Close()
 	}
@@ -546,6 +571,12 @@ func (a *App) view(c *ui.Context) {
 	}
 	a.wasMainOnPlayer = onPlayer
 	a.onPlayer = onPlayer || a.hostMode == HostStandaloneFull || a.hostMode == HostMini
+	if a.onPlayer && a.playerState.Session != nil &&
+		(a.playerState.Session.Phase == core.PhaseLoading || a.playerState.Session.Phase == core.PhaseBuffering) {
+		if msg := a.playbackWait.Check(time.Now(), a.playerState.Snap.Loaded, a.playerState.Snap.Buffering, a.playerState.Snap.Paused, a.playerState.Snap.Position); msg != "" {
+			a.handlePlaybackFailure(msg)
+		}
+	}
 	if !onPlayer && !onDetail && !onImage {
 		a.section = path
 		if path != RouteSettings {
@@ -569,7 +600,7 @@ func (a *App) view(c *ui.Context) {
 				side := ui.Column(c).Width(theme.SidebarWidth).Shrink(0).Margin(0, 0, 0, sideW-theme.SidebarWidth)
 				side.Children(func() { a.sidebar(c, pal) })
 			})
-			ui.Box(c).Width(1).Background(pal.Border)
+			// 侧栏与工作卡靠各自的底色差已经足够区分，不再画 1px 竖分隔线。
 		}
 
 		var rightPane ui.Element
@@ -589,6 +620,14 @@ func (a *App) view(c *ui.Context) {
 			})
 		}
 	})
+
+	a.shellOverlays(c)
+
+	c.OnShortcut(ui.Cmd, ui.KeyK, a.openCmdBar)
+	c.OnShortcut(ui.Cmd, ui.KeyO, a.openFileDialog)
+	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyO, a.openFolderDialog)
+	c.OnShortcut(ui.Cmd, ui.KeyU, func() { a.urlModalOpen = true })
+	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { a.router.Push(RouteSettings) })
 }
 
 // rightPaneContent renders the title bar and the routed page inside the
@@ -601,434 +640,442 @@ func (a *App) rightPaneContent(c *ui.Context, pal theme.Palette, path string, si
 	a.router.View(c, func(r *ui.Route) {
 		switch {
 		case r.Match(RouteHome):
-					r.Title("首页")
-					var latest *core.WatchRecord
-					if len(a.history.Records) > 0 {
-						rec := a.history.Records[0]
-						latest = &rec
+			r.Title("首页")
+			var latest *core.WatchRecord
+			if len(a.history.Records) > 0 {
+				rec := a.history.Records[0]
+				latest = &rec
+			}
+			home.Page(c, len(a.history.Records), home.Actions{
+				Sources:         a.homeSourceCards(),
+				LatestResume:    latest,
+				RecentRecords:   a.history.Records,
+				Favorites:       a.favorites.Items,
+				OnOpenFile:      a.openFileDialog,
+				OnOpenFolder:    a.openFolderDialog,
+				OnOpenURL:       func() { a.urlModalOpen = true },
+				OnQuickLib:      func() { a.localLibState.AddOpen = true; a.router.Push(RouteLocalLib) },
+				OnResume:        a.resumeWatchRecord,
+				OnOpenHistory:   func() { a.router.Push(RouteHistory) },
+				OnOpenFavorite:  func(it core.Item) { a.openDetail(it) },
+				OnOpenFavorites: func() { a.router.Push(RouteFavorites) },
+				OnOpenSource:    func(route string) { a.router.Push(route) },
+				OnAddSource: func() {
+					a.onlineLibState.ShowAdd = true
+					a.router.Push(RouteOnlineLib)
+				},
+			})
+		case r.Match(RouteOnlineLib):
+			r.Title("在线媒体库")
+			a.renderOnlineLibManageRoute(c)
+		case strings.HasPrefix(r.Path(), RouteOnlineLib+"/"):
+			sid := strings.TrimPrefix(r.Path(), RouteOnlineLib+"/")
+			r.Title(a.onlineLibTitle(sid))
+			a.renderOnlineLibBrowseRoute(c, sid)
+		case r.Match(RouteExtension):
+			r.Title("扩展")
+			extension.View(c, pal, nil)
+		case r.Match(RouteSearch):
+			r.Title("聚合搜索")
+			a.renderSearchRoute(c)
+		case r.Match(RouteHistory):
+			r.Title("最近观看")
+			history.Page(c, a.history, &a.historyState, history.Actions{
+				OnResume: a.resumeWatchRecord,
+				OnDelete: func(rec core.WatchRecord) {
+					if a.history.Delete(rec.Ref) {
+						a.historyStore.Put(a.history.Records)
 					}
-					home.Page(c, len(a.history.Records), home.Actions{
-						Sources:       a.homeSourceCards(),
-						LatestResume:  latest,
-						OnOpenFile:    a.openFileDialog,
-						OnOpenFolder:  a.openFolderDialog,
-						OnOpenURL:     func() { a.urlModalOpen = true },
-						OnQuickLib:    func() { a.localLibState.AddOpen = true; a.router.Push(RouteLocalLib) },
-						OnResume:      a.resumeWatchRecord,
-						OnOpenHistory: func() { a.router.Push(RouteHistory) },
-						OnOpenSource:  func(route string) { a.router.Push(route) },
-						OnAddSource: func() {
-							a.onlineLibState.ShowAdd = true
-							a.router.Push(RouteOnlineLib)
-						},
-					})
-				case r.Match(RouteOnlineLib):
-					r.Title("在线媒体库")
-					a.renderOnlineLibRoute(c)
-				case r.Match(RouteExtension):
-					r.Title("扩展")
-					extension.View(c, pal, nil)
-				case r.Match(RouteSearch):
-					r.Title("聚合搜索")
-					a.renderSearchRoute(c)
-			case r.Match(RouteHistory):
-				r.Title("最近观看")
-				history.Page(c, a.history, &a.historyState, history.Actions{
-					OnResume: a.resumeWatchRecord,
-					OnDelete: func(rec core.WatchRecord) {
-						if a.history.Delete(rec.Ref) {
-							a.historyStore.Put(a.history.Records)
-						}
-					},
-					OnToggleCompleted: func(rec core.WatchRecord) {
-						if a.history.MarkCompleted(rec.Ref, !rec.Completed) {
-							a.historyStore.Put(a.history.Records)
-						}
-					},
-					OnClear: func(cat string) {
-						if a.history.Clear(cat) > 0 {
-							a.historyStore.Put(a.history.Records)
-						}
-					},
-				})
-			case r.Match(RouteLocalLib):
-				r.Title("本地媒体库")
-				a.renderLocalLibRoute(c)
-			case r.Match(RouteFolder):
-				r.Title("本地目录")
-				list.FileBrowserPage(c, &a.fileBrowser, list.FileBrowserActions{
-					Images:             a.img,
-					OnOpenFileDialog:   a.openFileDialog,
-					OnOpenFolderDialog: a.openFolderDialog,
-					OnNavigateDir:      a.loadFolder,
-					OnPlayFile:         a.playLocalItem,
-					OnSaveBookmarks:    a.saveBookmarks,
-					OnConvertToLib:     a.convertFolderToLib,
-				})
-			case r.Match(RouteFavorites):
-				r.Title("收藏")
-				a.syncFavGrid()
-				list.PosterGridPage(c, &a.favGrid, a.img, list.PosterGridActions{
-					OnOpenDetail: a.openDetail,
-					OnToggleFav:  a.toggleFav,
-					IsFav:        a.favorites.Has,
-				})
-			case r.Match(RouteIPTV):
-				r.Title("IPTV 电视直播")
-				list.ChannelListPage(c, &a.iptvList, list.ChannelListActions{
-					Images:         a.img,
-					OnAddSub:       func() { a.iptvModalOpen = true },
-					OnManageSubs:   func() { a.iptvManage.SubsOpen = true },
-					OnManageGroups: func() { a.iptvManage.GroupsOpen = true },
-					OnAddChannel:   a.openAddIPTVChannel,
-					OnEditChannel:  a.openEditIPTVChannel,
-					OnProbeGroup:   a.probeIPTVGroup,
-					OnHideDead:     a.hideDeadIPTVChannels,
-					OnRefresh:      a.refreshIPTV,
-					OnSelectGroup:  func(g string) { a.iptvList.ActiveGroup = g },
-					OnPlayChannel:  a.playIPTVChannel,
-					OnToggleFav:    a.toggleFav,
-					IsFav:          a.favorites.Has,
-				})
-			case strings.HasPrefix(r.Path(), "/ms/"):
-				sid := strings.TrimPrefix(r.Path(), "/ms/")
-				r.Title("私有片库")
-				a.renderMediaServerRoute(c, sid)
-			case r.Match(RouteDetail):
-				r.Title(a.detailState.Item.Title)
-				resumeEp := a.resumeEpisodeIndex(a.detailState.Item)
-				var onRefreshMeta, onRematch, onEditMeta, onManageCover func()
-				var onSelectTag func(string)
-				if strings.HasPrefix(a.detailState.Item.Ref.Source, "mediaserver:") {
-					it := a.detailState.Item
-					sid := strings.TrimPrefix(it.Ref.Source, "mediaserver:")
-					onRefreshMeta = func() {
-						st := a.getMediaServerState(sid)
-						st.RefreshItem = it
-						if st.RefreshMode == "" {
-							st.RefreshMode = "missing"
-						}
-						st.RefreshOpen = true
+				},
+				OnToggleCompleted: func(rec core.WatchRecord) {
+					if a.history.MarkCompleted(rec.Ref, !rec.Completed) {
+						a.historyStore.Put(a.history.Records)
 					}
-					onRematch = func() {
-						st := a.getMediaServerState(sid)
-						st.RematchItem = it
-						st.RematchQuery = it.Title
-						st.RematchYear = it.Extra["year"]
-						st.RematchTmdbID = ""
-						st.RematchImdbID = ""
-						st.RematchReplaceImg = true
-						st.RematchResults = nil
-						st.RematchErr = ""
-						st.RematchOpen = true
+				},
+				OnClear: func(cat string) {
+					if a.history.Clear(cat) > 0 {
+						a.historyStore.Put(a.history.Records)
 					}
-					onEditMeta = func() {
-						st := a.getMediaServerState(sid)
-						st.MetaEditItem = it
-						st.MetaTitle = it.Title
-						st.MetaSortName = ""
-						st.MetaOrigTitle = ""
-						st.MetaYear = it.Extra["year"]
-						st.MetaPremiereDate = ""
-						st.MetaOfficialRating = ""
-						if it.Rating > 0 {
-							st.MetaRating = fmt.Sprintf("%.1f", it.Rating)
-						} else {
-							st.MetaRating = ""
-						}
-						st.MetaGenres = strings.Join(it.Tags, ", ")
-						st.MetaTags = ""
-						st.MetaStudios = ""
-						st.MetaTmdbID = ""
-						st.MetaImdbID = ""
-						st.MetaTvdbID = ""
-						st.MetaLockData = false
-						st.MetaLockedFields = ""
-						st.MetaPeople = ""
-						st.MetaAlbum = ""
-						st.MetaAlbumArtist = ""
-						st.MetaArtists = ""
-						st.MetaDiscNum = ""
-						st.MetaTrackNum = ""
-						st.MetaOverview = it.Overview
-						st.MetaErr = ""
-						st.MetaEditOpen = true
-						if cl := a.mediaServerClient(it.Ref.Source); cl != nil {
-							safego.Go("ms-load-meta", a.logger.Printf, func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-								defer cancel()
-								if dto, err := cl.ItemDetail(ctx, it.Ref.ID); err == nil {
-									var studios []string
-									for _, s := range dto.Studios {
-										if s.Name != "" {
-											studios = append(studios, s.Name)
-										}
+				},
+			})
+		case r.Match(RouteLocalLib):
+			r.Title("本地媒体库")
+			a.renderLocalLibManageRoute(c)
+		case r.Match(RouteLocalLib + "/all"):
+			r.Title("全部媒体库")
+			a.renderLocalLibBrowseRoute(c, "")
+		case strings.HasPrefix(r.Path(), RouteLocalLib+"/"):
+			libID := strings.TrimPrefix(r.Path(), RouteLocalLib+"/")
+			r.Title(a.localLibTitle(libID))
+			a.renderLocalLibBrowseRoute(c, libID)
+		case r.Match(RouteFolder):
+			r.Title("本地目录")
+			list.FileBrowserPage(c, &a.fileBrowser, list.FileBrowserActions{
+				Images:             a.img,
+				OnOpenFileDialog:   a.openFileDialog,
+				OnOpenFolderDialog: a.openFolderDialog,
+				OnNavigateDir:      a.loadFolder,
+				OnPlayFile:         a.playLocalItem,
+				OnSaveBookmarks:    a.saveBookmarks,
+				OnConvertToLib:     a.convertFolderToLib,
+			})
+		case r.Match(RouteFavorites):
+			r.Title("收藏")
+			a.syncFavGrid()
+			list.PosterGridPage(c, &a.favGrid, a.img, list.PosterGridActions{
+				OnOpenDetail: a.openDetail,
+				OnToggleFav:  a.toggleFav,
+				IsFav:        a.favorites.Has,
+			})
+		case r.Match(RouteIPTV):
+			r.Title("IPTV 电视直播")
+			list.ChannelListPage(c, &a.iptvList, list.ChannelListActions{
+				Images:         a.img,
+				OnAddSub:       func() { a.iptvModalOpen = true },
+				OnManageSubs:   func() { a.iptvManage.SubsOpen = true },
+				OnManageGroups: func() { a.iptvManage.GroupsOpen = true },
+				OnAddChannel:   a.openAddIPTVChannel,
+				OnEditChannel:  a.openEditIPTVChannel,
+				OnProbeGroup:   a.probeIPTVGroup,
+				OnHideDead:     a.hideDeadIPTVChannels,
+				OnRefresh:      a.refreshIPTV,
+				OnSelectGroup:  func(g string) { a.iptvList.ActiveGroup = g },
+				OnPlayChannel:  a.playIPTVChannel,
+				OnToggleFav:    a.toggleFav,
+				IsFav:          a.favorites.Has,
+			})
+		case strings.HasPrefix(r.Path(), "/ms/"):
+			sid := strings.TrimPrefix(r.Path(), "/ms/")
+			r.Title("私有片库")
+			a.renderMediaServerRoute(c, sid)
+		case r.Match(RouteDetail):
+			r.Title(a.detailState.Item.Title)
+			resumeEp := a.resumeEpisodeIndex(a.detailState.Item)
+			var onRefreshMeta, onRematch, onEditMeta, onManageCover func()
+			var onSelectTag func(string)
+			if strings.HasPrefix(a.detailState.Item.Ref.Source, "mediaserver:") {
+				it := a.detailState.Item
+				sid := strings.TrimPrefix(it.Ref.Source, "mediaserver:")
+				onRefreshMeta = func() {
+					st := a.getMediaServerState(sid)
+					st.RefreshItem = it
+					if st.RefreshMode == "" {
+						st.RefreshMode = "missing"
+					}
+					st.RefreshOpen = true
+				}
+				onRematch = func() {
+					st := a.getMediaServerState(sid)
+					st.RematchItem = it
+					st.RematchQuery = it.Title
+					st.RematchYear = it.Extra["year"]
+					st.RematchTmdbID = ""
+					st.RematchImdbID = ""
+					st.RematchReplaceImg = true
+					st.RematchResults = nil
+					st.RematchErr = ""
+					st.RematchOpen = true
+				}
+				onEditMeta = func() {
+					st := a.getMediaServerState(sid)
+					st.MetaEditItem = it
+					st.MetaTitle = it.Title
+					st.MetaSortName = ""
+					st.MetaOrigTitle = ""
+					st.MetaYear = it.Extra["year"]
+					st.MetaPremiereDate = ""
+					st.MetaOfficialRating = ""
+					if it.Rating > 0 {
+						st.MetaRating = fmt.Sprintf("%.1f", it.Rating)
+					} else {
+						st.MetaRating = ""
+					}
+					st.MetaGenres = strings.Join(it.Tags, ", ")
+					st.MetaTags = ""
+					st.MetaStudios = ""
+					st.MetaTmdbID = ""
+					st.MetaImdbID = ""
+					st.MetaTvdbID = ""
+					st.MetaLockData = false
+					st.MetaLockedFields = ""
+					st.MetaPeople = ""
+					st.MetaAlbum = ""
+					st.MetaAlbumArtist = ""
+					st.MetaArtists = ""
+					st.MetaDiscNum = ""
+					st.MetaTrackNum = ""
+					st.MetaOverview = it.Overview
+					st.MetaErr = ""
+					st.MetaEditOpen = true
+					if cl := a.mediaServerClient(it.Ref.Source); cl != nil {
+						safego.Go("ms-load-meta", a.logger.Printf, func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+							defer cancel()
+							if dto, err := cl.ItemDetail(ctx, it.Ref.ID); err == nil {
+								var studios []string
+								for _, s := range dto.Studios {
+									if s.Name != "" {
+										studios = append(studios, s.Name)
 									}
-									var peopleStrs []string
-									for _, p := range dto.People {
-										if p.Name == "" {
-											continue
-										}
-										s := p.Name
-										if p.Role != "" || (p.Type != "" && p.Type != "Actor") {
-											s += ":" + p.Role
-											if p.Type != "" && p.Type != "Actor" {
-												s += ":" + p.Type
-											}
-										}
-										peopleStrs = append(peopleStrs, s)
-									}
-									pdate := dto.PremiereDate
-									if len(pdate) >= 10 {
-										pdate = pdate[:10]
-									}
-									a.update(func() {
-										st.MetaTitle = dto.Name
-										st.MetaSortName = dto.SortName
-										st.MetaOrigTitle = dto.OriginalTitle
-										if dto.ProductionYear > 0 {
-											st.MetaYear = strconv.Itoa(int(dto.ProductionYear))
-										}
-										st.MetaPremiereDate = pdate
-										st.MetaOfficialRating = dto.OfficialRating
-										if dto.CommunityRating > 0 {
-											st.MetaRating = fmt.Sprintf("%.1f", dto.CommunityRating)
-										}
-										st.MetaGenres = strings.Join(dto.Genres, ", ")
-										st.MetaTags = strings.Join(dto.Tags, ", ")
-										st.MetaStudios = strings.Join(studios, ", ")
-										st.MetaTmdbID = dto.ProviderIds["Tmdb"]
-										st.MetaImdbID = dto.ProviderIds["Imdb"]
-										st.MetaTvdbID = dto.ProviderIds["Tvdb"]
-										st.MetaLockData = dto.LockData
-										st.MetaLockedFields = strings.Join(dto.LockedFields, ", ")
-										st.MetaPeople = strings.Join(peopleStrs, ", ")
-										st.MetaAlbum = dto.Album
-										st.MetaAlbumArtist = dto.AlbumArtist
-										st.MetaArtists = strings.Join(dto.Artists, ", ")
-										if dto.ParentIndexNumber > 0 {
-											st.MetaDiscNum = strconv.Itoa(int(dto.ParentIndexNumber))
-										}
-										if dto.IndexNumber > 0 {
-											st.MetaTrackNum = strconv.Itoa(int(dto.IndexNumber))
-										}
-										st.MetaOverview = dto.Overview
-})
-		}
-	})
-
-	a.shellOverlays(c)
-
-	c.OnShortcut(ui.Cmd, ui.KeyK, a.openCmdBar)
-	c.OnShortcut(ui.Cmd, ui.KeyO, a.openFileDialog)
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyO, a.openFolderDialog)
-	c.OnShortcut(ui.Cmd, ui.KeyU, func() { a.urlModalOpen = true })
-	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { a.router.Push(RouteSettings) })
-}
-					}
-					onManageCover = func() {
-						st := a.getMediaServerState(sid)
-						a.loadMediaServerCovers(st, it, "Primary")
-					}
-					onSelectTag = func(tag string) {
-						st := a.getMediaServerState(sid)
-						if st.ActiveTab == "resume" || st.ActiveTab == "latest" {
-							for _, v := range st.Views {
-								if v.CollectionType == "movies" || v.CollectionType == "tvshows" {
-									st.ActiveTab = v.ID
-									break
 								}
+								var peopleStrs []string
+								for _, p := range dto.People {
+									if p.Name == "" {
+										continue
+									}
+									s := p.Name
+									if p.Role != "" || (p.Type != "" && p.Type != "Actor") {
+										s += ":" + p.Role
+										if p.Type != "" && p.Type != "Actor" {
+											s += ":" + p.Type
+										}
+									}
+									peopleStrs = append(peopleStrs, s)
+								}
+								pdate := dto.PremiereDate
+								if len(pdate) >= 10 {
+									pdate = pdate[:10]
+								}
+								a.update(func() {
+									st.MetaTitle = dto.Name
+									st.MetaSortName = dto.SortName
+									st.MetaOrigTitle = dto.OriginalTitle
+									if dto.ProductionYear > 0 {
+										st.MetaYear = strconv.Itoa(int(dto.ProductionYear))
+									}
+									st.MetaPremiereDate = pdate
+									st.MetaOfficialRating = dto.OfficialRating
+									if dto.CommunityRating > 0 {
+										st.MetaRating = fmt.Sprintf("%.1f", dto.CommunityRating)
+									}
+									st.MetaGenres = strings.Join(dto.Genres, ", ")
+									st.MetaTags = strings.Join(dto.Tags, ", ")
+									st.MetaStudios = strings.Join(studios, ", ")
+									st.MetaTmdbID = dto.ProviderIds["Tmdb"]
+									st.MetaImdbID = dto.ProviderIds["Imdb"]
+									st.MetaTvdbID = dto.ProviderIds["Tvdb"]
+									st.MetaLockData = dto.LockData
+									st.MetaLockedFields = strings.Join(dto.LockedFields, ", ")
+									st.MetaPeople = strings.Join(peopleStrs, ", ")
+									st.MetaAlbum = dto.Album
+									st.MetaAlbumArtist = dto.AlbumArtist
+									st.MetaArtists = strings.Join(dto.Artists, ", ")
+									if dto.ParentIndexNumber > 0 {
+										st.MetaDiscNum = strconv.Itoa(int(dto.ParentIndexNumber))
+									}
+									if dto.IndexNumber > 0 {
+										st.MetaTrackNum = strconv.Itoa(int(dto.IndexNumber))
+									}
+									st.MetaOverview = dto.Overview
+								})
 							}
-						}
-						st.ActiveGenre = tag
-						a.loadMediaServerViewsAndTab(st, st.ActiveTab)
-						a.router.Push("/ms/" + sid)
+						})
 					}
 				}
-				var onTogglePlayed func()
-				var onSelectPerson func(string)
-				var onAddToCollection func()
-				var onAddToPlaylist func()
-				if strings.HasPrefix(a.detailState.Item.Ref.Source, "localdb:") {
-					it := a.detailState.Item
-					onTogglePlayed = func() {
-						next := !a.detailState.IsPlayed
-						a.detailState.IsPlayed = next
-						if a.localIndex != nil {
-							safego.Go("ll-played-sync", a.logger.Printf, func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-								defer cancel()
-								_ = a.localIndex.SetPlayed(ctx, it.Ref.ID, next)
-							})
-						}
-					}
+				onManageCover = func() {
+					st := a.getMediaServerState(sid)
+					a.loadMediaServerCovers(st, it, "Primary")
 				}
-				if strings.HasPrefix(a.detailState.Item.Ref.Source, "mediaserver:") {
-					it := a.detailState.Item
-					sid := strings.TrimPrefix(it.Ref.Source, "mediaserver:")
-					onTogglePlayed = func() {
-						next := !a.detailState.IsPlayed
-						a.detailState.IsPlayed = next
-						if cl := a.mediaServerClient(it.Ref.Source); cl != nil {
-							safego.Go("ms-played-sync", a.logger.Printf, func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-								defer cancel()
-								_ = cl.SetPlayed(ctx, it.Ref.ID, next)
-							})
-						}
-					}
-					onSelectPerson = func(name string) {
-						st := a.getMediaServerState(sid)
-						st.Query = name
-						a.searchMediaServer(st, name)
-						a.router.Push("/ms/" + sid)
-					}
-					onAddToCollection = func() {
-						st := a.getMediaServerState(sid)
-						a.openMediaServerListModal(st, it, "collection")
-					}
-					onAddToPlaylist = func() {
-						st := a.getMediaServerState(sid)
-						a.openMediaServerListModal(st, it, "playlist")
-					}
-				}
-				detail.Page(c, &a.detailState, a.img, a.favorites.Has(a.detailState.Item.Ref), resumeEp, detail.Actions{
-					OnRefreshMeta:     onRefreshMeta,
-					OnRematch:         onRematch,
-					OnEditMeta:        onEditMeta,
-					OnManageCover:     onManageCover,
-					OnSelectTag:       onSelectTag,
-					OnTogglePlayed:    onTogglePlayed,
-					OnSelectPerson:    onSelectPerson,
-					OnAddToCollection: onAddToCollection,
-					OnAddToPlaylist:   onAddToPlaylist,
-					OnSelectVersion: func(verID string) {
-						a.detailState.SelectedVersionID = verID
-						for _, v := range a.detailState.MediaVersions {
-							if v.ID == verID {
-								if len(v.AudioTracks) > 0 {
-									a.detailState.SelectedAudioIdx = v.AudioTracks[0].Index
-								} else {
-									a.detailState.SelectedAudioIdx = -1
-								}
-								a.detailState.SelectedSubIdx = -1
+				onSelectTag = func(tag string) {
+					st := a.getMediaServerState(sid)
+					if st.ActiveTab == "resume" || st.ActiveTab == "latest" {
+						for _, v := range st.Views {
+							if v.CollectionType == "movies" || v.CollectionType == "tvshows" {
+								st.ActiveTab = v.ID
 								break
 							}
 						}
-					},
-					OnSelectAudio: func(idx int32) { a.detailState.SelectedAudioIdx = idx },
-					OnSelectSub:   func(idx int32) { a.detailState.SelectedSubIdx = idx },
-					OnBack: func() {
-						a.router.Back()
-						if a.router.Path() == RouteDetail {
-							a.goHome()
-						}
-					},
-					OnGoHome:       a.goHome,
-					OnPlayEpisode:  a.playDetailEpisode,
-					OnSelectSeason: a.openDetail,
-					OnToggleFav:    func() { a.toggleFav(a.detailState.Item) },
-					OnOpenRelated:  a.openDetail,
-					OnRetry:        func() { a.openDetail(a.detailState.Item) },
-					OnLoadComments: func() {
-						a.loadDetailComments(a.detailState.Item, false)
-					},
-					OnLoadMoreComments: func() {
-						a.loadDetailComments(a.detailState.Item, true)
-					},
-					OnToggleReplies: func(reviewID string) {
-						if a.detailState.ExpandedReplies == nil {
-							a.detailState.ExpandedReplies = map[string]bool{}
-						}
-						a.detailState.ExpandedReplies[reviewID] = !a.detailState.ExpandedReplies[reviewID]
-					},
-					OnDismissNotice: a.dismissPlatformNotice,
-				})
-			case r.Match(RouteSettings):
-				r.Title("设置")
-				if a.diskCache != nil && (a.cacheStatsAt.IsZero() || time.Since(a.cacheStatsAt) > 10*time.Second) {
-					a.cacheStats = a.diskCache.Stats()
-					a.cacheStatsAt = time.Now()
-				}
-				mpvPath, hwdec := "", ""
-				if a.mpv != nil {
-					mpvPath = a.mpv.LibraryPath()
-					hwdec = a.mpv.Snapshot().Hwdec
-				}
-				var gwStats gateway.Stats
-				if a.gw != nil {
-					gwStats = a.gw.Stats()
-				}
-				settings.Page(c, &a.settings, settings.Diagnostics{
-					AppVersion:  a.version,
-					MpvPath:     mpvPath,
-					Hwdec:       hwdec,
-					Gateway:     gwStats,
-					Cache:       a.cacheStats,
-					CacheNotice: a.cacheNotice,
-					DiagNotice:  a.diagNotice,
-				}, settings.Actions{
-					OnSave: func() {
-						a.settingsStore.Put(a.settings)
-						a.playerState.Shortcuts = a.settings.Shortcuts
-						a.syncWakeLock()
-						a.applyAcrylicMaterial()
-					},
-					OnThemeChange: a.applyThemeMode,
-					OnResetGatewayCache: func() {
-						if a.gw != nil {
-							a.gw.ResetCache()
-						}
-					},
-					OnClearCache: func() {
-						if a.diskCache != nil {
-							_ = a.diskCache.ClearAll()
-							a.cacheStats = a.diskCache.Stats()
-							a.cacheStatsAt = time.Now()
-						}
-						if a.img != nil {
-							a.img.ClearMemory()
-						}
-						if a.detailCache != nil {
-							a.detailCache.Clear()
-						}
-						if a.epCommentsCache != nil {
-							a.epCommentsCache.Clear()
-						}
-						a.cacheNotice = "已清理全部本地缓存"
-					},
-					OnExportDiagnostics: a.exportDiagnostics,
-					EditingShortcut:     &a.editingShortcut,
-				})
-			case r.Match(RouteViewer):
-				r.Title("图片查看")
-				viewer.Page(c, &a.viewerState, viewer.Actions{
-					OnBack: func() {
-						a.viewerState.Clear()
-						a.router.Back()
-					},
-					OnPrev: func() { a.stepImageViewer(-1) },
-					OnNext: func() { a.stepImageViewer(1) },
-				})
-			case r.Match(RoutePlayer):
-				r.Title("播放")
-				if a.isAudioPlayback() {
-					if a.surf != nil {
-						a.surf.Show(false)
 					}
-					player.AudioStage(c, &a.playerState, a.img)
-					break
+					st.ActiveGenre = tag
+					a.loadMediaServerViewsAndTab(st, st.ActiveTab)
+					a.router.Push("/ms/" + sid)
 				}
-				var prof player.PlayerProfile = a.vodProfile
-				switch {
-				case a.isIPTVPlayback():
-					prof = a.iptvProfile
-				case a.isOnlinePlayback():
-					prof = a.seriesProfile
-				}
-				player.Stage(c, &a.playerState, prof, a.surf, sideW)
 			}
-		}).Grow(1).MinWidth(0).Background(ui.Transparent)
+			var onTogglePlayed func()
+			var onSelectPerson func(string)
+			var onAddToCollection func()
+			var onAddToPlaylist func()
+			if strings.HasPrefix(a.detailState.Item.Ref.Source, "localdb:") {
+				it := a.detailState.Item
+				onTogglePlayed = func() {
+					next := !a.detailState.IsPlayed
+					a.detailState.IsPlayed = next
+					if a.localIndex != nil {
+						safego.Go("ll-played-sync", a.logger.Printf, func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer cancel()
+							_ = a.localIndex.SetPlayed(ctx, it.Ref.ID, next)
+						})
+					}
+				}
+			}
+			if strings.HasPrefix(a.detailState.Item.Ref.Source, "mediaserver:") {
+				it := a.detailState.Item
+				sid := strings.TrimPrefix(it.Ref.Source, "mediaserver:")
+				onTogglePlayed = func() {
+					next := !a.detailState.IsPlayed
+					a.detailState.IsPlayed = next
+					if cl := a.mediaServerClient(it.Ref.Source); cl != nil {
+						safego.Go("ms-played-sync", a.logger.Printf, func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+							defer cancel()
+							_ = cl.SetPlayed(ctx, it.Ref.ID, next)
+						})
+					}
+				}
+				onSelectPerson = func(name string) {
+					st := a.getMediaServerState(sid)
+					st.Query = name
+					a.searchMediaServer(st, name)
+					a.router.Push("/ms/" + sid)
+				}
+				onAddToCollection = func() {
+					st := a.getMediaServerState(sid)
+					a.openMediaServerListModal(st, it, "collection")
+				}
+				onAddToPlaylist = func() {
+					st := a.getMediaServerState(sid)
+					a.openMediaServerListModal(st, it, "playlist")
+				}
+			}
+			detail.Page(c, &a.detailState, a.img, a.favorites.Has(a.detailState.Item.Ref), resumeEp, detail.Actions{
+				OnRefreshMeta:     onRefreshMeta,
+				OnRematch:         onRematch,
+				OnEditMeta:        onEditMeta,
+				OnManageCover:     onManageCover,
+				OnSelectTag:       onSelectTag,
+				OnTogglePlayed:    onTogglePlayed,
+				OnSelectPerson:    onSelectPerson,
+				OnAddToCollection: onAddToCollection,
+				OnAddToPlaylist:   onAddToPlaylist,
+				OnSelectVersion: func(verID string) {
+					a.detailState.SelectedVersionID = verID
+					for _, v := range a.detailState.MediaVersions {
+						if v.ID == verID {
+							if len(v.AudioTracks) > 0 {
+								a.detailState.SelectedAudioIdx = v.AudioTracks[0].Index
+							} else {
+								a.detailState.SelectedAudioIdx = -1
+							}
+							a.detailState.SelectedSubIdx = -1
+							break
+						}
+					}
+				},
+				OnSelectAudio: func(idx int32) { a.detailState.SelectedAudioIdx = idx },
+				OnSelectSub:   func(idx int32) { a.detailState.SelectedSubIdx = idx },
+				OnBack: func() {
+					a.router.Back()
+					if a.router.Path() == RouteDetail {
+						a.goHome()
+					}
+				},
+				OnGoHome:       a.goHome,
+				OnPlayEpisode:  a.playDetailEpisode,
+				OnSelectSeason: a.openDetail,
+				OnToggleFav:    func() { a.toggleFav(a.detailState.Item) },
+				OnOpenRelated:  a.openDetail,
+				OnRetry:        func() { a.openDetail(a.detailState.Item) },
+				OnLoadComments: func() {
+					a.loadDetailComments(a.detailState.Item, false)
+				},
+				OnLoadMoreComments: func() {
+					a.loadDetailComments(a.detailState.Item, true)
+				},
+				OnToggleReplies: func(reviewID string) {
+					if a.detailState.ExpandedReplies == nil {
+						a.detailState.ExpandedReplies = map[string]bool{}
+					}
+					a.detailState.ExpandedReplies[reviewID] = !a.detailState.ExpandedReplies[reviewID]
+				},
+				OnDismissNotice: a.dismissPlatformNotice,
+			})
+		case r.Match(RouteSettings):
+			r.Title("设置")
+			if a.diskCache != nil && (a.cacheStatsAt.IsZero() || time.Since(a.cacheStatsAt) > 10*time.Second) {
+				a.cacheStats = a.diskCache.Stats()
+				a.cacheStatsAt = time.Now()
+			}
+			mpvPath, hwdec := "", ""
+			if a.mpv != nil {
+				mpvPath = a.mpv.LibraryPath()
+				hwdec = a.mpv.Snapshot().Hwdec
+			}
+			var gwStats gateway.Stats
+			if a.gw != nil {
+				gwStats = a.gw.Stats()
+			}
+			settings.Page(c, &a.settings, settings.Diagnostics{
+				AppVersion:  a.version,
+				MpvPath:     mpvPath,
+				Hwdec:       hwdec,
+				Gateway:     gwStats,
+				Cache:       a.cacheStats,
+				CacheNotice: a.cacheNotice,
+				DiagNotice:  a.diagNotice,
+			}, settings.Actions{
+				OnSave: func() {
+					a.settingsStore.Put(a.settings)
+					a.playerState.Shortcuts = a.settings.Shortcuts
+					a.syncWakeLock()
+					a.applyAcrylicMaterial()
+				},
+				OnThemeChange: a.applyThemeMode,
+				OnResetGatewayCache: func() {
+					if a.gw != nil {
+						a.gw.ResetCache()
+					}
+				},
+				OnClearCache: func() {
+					if a.diskCache != nil {
+						_ = a.diskCache.ClearAll()
+						a.cacheStats = a.diskCache.Stats()
+						a.cacheStatsAt = time.Now()
+					}
+					if a.img != nil {
+						a.img.ClearMemory()
+					}
+					if a.detailCache != nil {
+						a.detailCache.Clear()
+					}
+					if a.epCommentsCache != nil {
+						a.epCommentsCache.Clear()
+					}
+					a.cacheNotice = "已清理全部本地缓存"
+				},
+				OnExportDiagnostics: a.exportDiagnostics,
+				EditingShortcut:     &a.editingShortcut,
+				ShortcutsModalOpen:  &a.shortcutsModalOpen,
+			})
+		case r.Match(RouteViewer):
+			r.Title("图片查看")
+			viewer.Page(c, &a.viewerState, viewer.Actions{
+				OnBack: func() {
+					a.viewerState.Clear()
+					a.router.Back()
+				},
+				OnPrev: func() { a.stepImageViewer(-1) },
+				OnNext: func() { a.stepImageViewer(1) },
+			})
+		case r.Match(RoutePlayer):
+			r.Title("播放")
+			if a.isAudioPlayback() {
+				if a.surf != nil {
+					a.surf.Show(false)
+				}
+				player.AudioStage(c, &a.playerState, a.img)
+				break
+			}
+			var prof player.PlayerProfile = a.vodProfile
+			switch {
+			case a.isIPTVPlayback():
+				prof = a.iptvProfile
+			case a.isOnlinePlayback():
+				prof = a.seriesProfile
+			}
+			player.Stage(c, &a.playerState, prof, a.surf, sideW)
+		}
+	}).Grow(1).MinWidth(0).Background(ui.Transparent)
 }
 
 // shellOverlays renders the modal layers of the shell. They live outside the
@@ -1040,7 +1087,15 @@ func (a *App) shellOverlays(c *ui.Context) {
 	a.iptvManageModals(c)
 	a.mediaServerModalView(c)
 	a.renderMediaServerModals(c)
-	locallib.RenderAddModal(c, &a.localLibState, a.localLibActions())
+	a.renderOnlineLibModal(c)
+	settings.RenderShortcutsModal(c, &a.settings, settings.Actions{
+		OnSave:             func() { a.settingsStore.Put(a.settings) },
+		EditingShortcut:    &a.editingShortcut,
+		ShortcutsModalOpen: &a.shortcutsModalOpen,
+	})
+	if a.router.Path() != RouteLocalLib {
+		locallib.RenderAddModal(c, &a.localLibState, a.localLibActions())
+	}
 	a.cmdBarModal(c)
 }
 
@@ -1096,8 +1151,14 @@ func (a *App) routeTitle(path string) string {
 		return "本地目录"
 	case path == RouteLocalLib:
 		return "本地媒体库"
+	case path == RouteLocalLib+"/all":
+		return "全部媒体库"
+	case strings.HasPrefix(path, RouteLocalLib+"/"):
+		return a.localLibTitle(strings.TrimPrefix(path, RouteLocalLib+"/"))
 	case path == RouteOnlineLib:
 		return "在线媒体库"
+	case strings.HasPrefix(path, RouteOnlineLib+"/"):
+		return a.onlineLibTitle(strings.TrimPrefix(path, RouteOnlineLib+"/"))
 	case path == RouteIPTV:
 		return "IPTV"
 	case path == RouteExtension:
@@ -1136,11 +1197,25 @@ func (a *App) sidebar(c *ui.Context, pal theme.Palette) {
 			}
 			for _, item := range group.Items {
 				a.sidebarItem(c, pal, item.Route, item.Icon, item.Label, false)
+				switch item.Route {
+				case RouteLocalLib:
+					a.sidebarSubItem(c, pal, RouteLocalLib+"/all", "全部媒体库")
+					for _, lb := range a.localLibState.Libraries {
+						a.sidebarSubItem(c, pal, RouteLocalLib+"/"+lb.ID, lb.Name)
+					}
+				case RouteOnlineLib:
+					for _, srv := range a.servers {
+						a.sidebarSubItem(c, pal, RouteMediaServer+"/"+srv.ID, srv.Name)
+					}
+					for _, srv := range a.onlineLibs {
+						a.sidebarSubItem(c, pal, RouteOnlineLib+"/"+srv.ID, srv.Name)
+					}
+				}
 			}
 		}
 	})
 
-	ui.Box(c).FillWidth().Height(1).Background(pal.Border)
+	// 「设置」与上方导航靠留白分组，不画 1px 横分隔线。
 	ui.Box(c).FillWidth().Padding(8, 10, 10, 10).Children(func() {
 		a.sidebarItem(c, pal, RouteSettings, theme.IconSettings, "设置", true)
 	})
@@ -1163,7 +1238,7 @@ func (a *App) sidebarItem(c *ui.Context, pal theme.Palette, route string, icon *
 	} else if row.Hovered() {
 		targetBg = ui.RGBA(255, 255, 255, 0.04)
 	}
-	row.Background(row.AnimateColor("bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+	row.Background(row.AnimateColor("bg", targetBg, ui.Animation{Duration: theme.HoverAnimDuration}))
 	if row.Clicked() {
 		a.router.Push(route)
 	}
@@ -1188,6 +1263,39 @@ func (a *App) sidebarItem(c *ui.Context, pal theme.Palette, route string, icon *
 			}
 			ui.Box(c).Size(theme.GatewayStatusDotSize, theme.GatewayStatusDotSize).Radius(3).Background(dot).Shrink(0)
 		}
+	})
+}
+
+func (a *App) sidebarSubItem(c *ui.Context, pal theme.Palette, route, label string) {
+	active := a.section == route
+	row := ui.Row(c.Key("sb-sub-"+route)).
+		FillWidth().Height(28).Padding(0, 10, 0, 0).Radius(7).
+		AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer)
+	targetBg := ui.Transparent
+	if active {
+		targetBg = ui.RGBA(45, 212, 191, 0.12)
+	} else if row.Hovered() {
+		targetBg = ui.RGBA(255, 255, 255, 0.04)
+	}
+	row.Background(row.AnimateColor("bg", targetBg, ui.Animation{Duration: theme.HoverAnimDuration}))
+	if row.Clicked() {
+		a.router.Push(route)
+	}
+	row.Children(func() {
+		if active {
+			ui.Box(c).Width(3).Height(14).Radius(2).Background(pal.Accent)
+		} else {
+			ui.Box(c).Width(3).Height(14)
+		}
+		ui.Box(c).Width(16).Shrink(0)
+		dotCol := pal.TextMuted.Alpha(0.55)
+		textCol := pal.TextMuted
+		if active {
+			dotCol = pal.Accent
+			textCol = pal.Text
+		}
+		ui.Box(c).Size(5, 5).Radius(3).Background(dotCol).Shrink(0)
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textCol).Grow(1).SingleLine()
 	})
 }
 
@@ -1885,6 +1993,14 @@ func (a *App) resetPlayerContext(clearSeriesRelated bool, resetIPTV bool) {
 	if a.playerState.DanmakuSched != nil {
 		a.playerState.DanmakuSched.Clear()
 	}
+	if a.activeGatewayRouteID != "" && a.gw != nil {
+		a.gw.UnregisterStream(a.activeGatewayRouteID)
+		a.activeGatewayRouteID = ""
+	}
+	a.playbackWait.Reset()
+	a.playbackEnd.Reset()
+	a.recordedPlaySuccess = false
+	a.playerState.HoldBoostActive = false
 	a.playerState.Snap = mpv.Snapshot{}
 	a.playerState.SnapAt = time.Time{}
 	a.playerState.BufferingSince = time.Time{}
@@ -1936,6 +2052,26 @@ func (a *App) startQueue(q *core.Queue) {
 
 	if a.playerState.Session == nil {
 		a.playerState.Session = core.NewPlaybackSession()
+	}
+	a.playerState.HasAltSources = a.hasAltSourcesAvailable()
+	skipKey := core.SeriesSkipKey(nextItem)
+	a.playerState.HasSkipKey = skipKey != ""
+	if skipKey != "" && a.settings.SeriesSkips != nil {
+		a.playerState.SkipConfig = a.settings.SeriesSkips[skipKey]
+	} else {
+		a.playerState.SkipConfig = core.SeriesSkipConfig{}
+	}
+	a.playerState.OnUpdateSkip = func(cfg core.SeriesSkipConfig) {
+		if skipKey == "" {
+			return
+		}
+		cfg = cfg.Clamp()
+		a.playerState.SkipConfig = cfg
+		if a.settings.SeriesSkips == nil {
+			a.settings.SeriesSkips = make(map[string]core.SeriesSkipConfig)
+		}
+		a.settings.SeriesSkips[skipKey] = cfg
+		a.settingsStore.Put(a.settings)
 	}
 	gen := a.playerState.Session.BeginResolve(q)
 	a.playerState.DrawerList.ScrollTo(q.Current, ui.Center)
@@ -2001,8 +2137,7 @@ func (a *App) startQueue(q *core.Queue) {
 		a.update(func() {
 			if err != nil {
 				if a.playerState.Session.Generation == gen {
-					a.playerState.Session.LastError = err.Error()
-					a.playerState.Session.Phase = core.PhaseFailed
+					a.handlePlaybackFailure(err.Error())
 				}
 				return
 			}
@@ -2052,9 +2187,9 @@ func (a *App) startQueue(q *core.Queue) {
 				a.mpv.SetProperty("vid", "auto")
 				a.playerState.Lyrics = nil
 			}
+			a.wrapPlaySourceWithGateway(src, item)
 			if loadErr := a.mpv.Load(src); loadErr != nil {
-				a.playerState.Session.LastError = loadErr.Error()
-				a.playerState.Session.Phase = core.PhaseFailed
+				a.handlePlaybackFailure(loadErr.Error())
 				return
 			}
 			a.playEpoch = a.mpv.Epoch()
@@ -2456,6 +2591,9 @@ func (a *App) initPlayerCallbacks() {
 			a.startQueue(st.Session.Queue)
 		}
 	}
+	st.OnSwitchSource = func() {
+		a.switchToNextAltSource()
+	}
 }
 
 func (a *App) initIPTVCallbacks() {
@@ -2463,27 +2601,14 @@ func (a *App) initIPTVCallbacks() {
 	p.Images = a.img
 	a.iptvProfile = p
 	p.OnSelectLine = func(lineIdx int) {
-		sess := a.playerState.Session
-		if sess == nil || sess.Source == nil || lineIdx < 0 || lineIdx >= len(sess.Source.Lines) {
-			return
-		}
-		line := sess.Source.Lines[lineIdx]
-		sess.LineIndex = lineIdx
-		sess.Source.URL = line.URL
-		sess.Source.Kind = line.Kind
-		sess.Source.Headers = line.Headers
-		if a.mpv != nil {
-			_ = a.mpv.Load(sess.Source)
-		}
-		a.playerState.ShowOSD(time.Now(), "切换线路: "+line.Label)
+		a.switchToSourceLine(lineIdx, true)
 	}
 	p.OnRefreshStream = func() {
 		sess := a.playerState.Session
-		if sess == nil || sess.Source == nil || a.mpv == nil {
+		if sess == nil || sess.Source == nil {
 			return
 		}
-		_ = a.mpv.Load(sess.Source)
-		a.playerState.ShowOSD(time.Now(), "重新加载直播流")
+		a.switchToSourceLine(sess.LineIndex, false)
 	}
 	p.OnTuneIndex = func(idx int) {
 		sess := a.playerState.Session
@@ -2550,21 +2675,18 @@ func (a *App) onMPVSnapshot(snap mpv.Snapshot) {
 		return
 	}
 	if snap.Error != "" {
-		if retry, lineIdx := sess.HandleFailure(snap.Error); retry && sess.Source != nil {
-			if lineIdx >= 0 && lineIdx < len(sess.Source.Lines) {
-				line := sess.Source.Lines[lineIdx]
-				sess.Source.URL = line.URL
-				sess.Source.Kind = line.Kind
-				sess.Source.Headers = line.Headers
-			}
-			if _err := a.mpv.Load(sess.Source); _err == nil {
-				a.playEpoch = a.mpv.Epoch()
-			}
-		}
+		a.handlePlaybackFailure(snap.Error)
+		return
+	}
+	if msg := a.playbackWait.Check(time.Now(), snap.Loaded, snap.Buffering, snap.Paused, snap.Position); msg != "" {
+		a.handlePlaybackFailure(msg)
 		return
 	}
 	if snap.Loaded && !snap.EOF {
 		sess.SetPlaying()
+		if !snap.Buffering || snap.Position > 0 {
+			a.recordRealPlaybackSuccess()
+		}
 		if snap.Buffering && a.playerState.BufferingSince.IsZero() {
 			a.playerState.BufferingSince = time.Now()
 		} else if !snap.Buffering {
@@ -2581,8 +2703,26 @@ func (a *App) onMPVSnapshot(snap mpv.Snapshot) {
 			sess.LineIndex >= 0 && sess.LineIndex < len(sess.Source.Lines) {
 			a.iptvMgr.RememberWorkingLine(sess.Source.Ref.ID, sess.Source.Lines[sess.LineIndex].ID)
 		}
+		if a.introSkippedEpoch != snap.Epoch && !snap.Paused && snap.Duration > 10 {
+			if introTarget := core.EffectiveIntroSkip(a.playerState.SkipConfig, snap.Position); introTarget > 0 && snap.Duration > introTarget+5 {
+				a.introSkippedEpoch = snap.Epoch
+				a.mpv.Command("seek", fmt.Sprintf("%.2f", introTarget), "absolute")
+				a.playerState.ShowOSD(time.Now(), fmt.Sprintf("已跳过片头 %ds", int(introTarget)))
+			}
+		}
+		if a.outroSkippedEpoch != snap.Epoch && !snap.Paused &&
+			core.ShouldSkipOutro(a.playerState.SkipConfig, snap.Position, snap.Duration, a.settings.AutoNext, sess.Queue != nil && sess.Queue.HasNext()) {
+			a.outroSkippedEpoch = snap.Epoch
+			a.savePlaybackProgress()
+			if _, ok := sess.Queue.Next(); ok {
+				a.playerState.ShowOSD(time.Now(), "已跳过片尾")
+				a.startQueueAuto(sess.Queue)
+				return
+			}
+		}
 	}
-	if snap.Loaded && snap.EOF && sess.Phase == core.PhasePlaying && a.eofHandledEpoch != snap.Epoch {
+	endReached := snap.EOF || a.playbackEnd.Check(time.Now(), snap.Loaded, snap.Buffering, snap.Paused, snap.Position, snap.Duration)
+	if snap.Loaded && endReached && sess.Phase == core.PhasePlaying && a.eofHandledEpoch != snap.Epoch {
 		a.eofHandledEpoch = snap.Epoch
 		sess.Phase = core.PhaseEnded
 		a.savePlaybackProgress()
@@ -2633,4 +2773,3 @@ func (a *App) nextPlayableSeason(seriesID string) (core.Item, bool) {
 	}
 	return core.Item{}, false
 }
-

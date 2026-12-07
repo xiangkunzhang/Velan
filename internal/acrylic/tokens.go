@@ -88,10 +88,10 @@ func Dark() Palette {
 		HairlineStrong:   ui.RGBA(255, 255, 255, 0.11),
 		HairlineTertiary: ui.RGBA(255, 255, 255, 0.16),
 
-		Ink:         ui.Hex("#ececf0"),
-		InkMuted:    ui.Hex("#a9a9b4"),
-		InkSubtle:   ui.Hex("#83838f"),
-		InkTertiary: ui.Hex("#656570"),
+		Ink:         ui.Hex("#f1f5f9"),
+		InkMuted:    ui.Hex("#cbd5e1"),
+		InkSubtle:   ui.Hex("#9ea7b8"),
+		InkTertiary: ui.Hex("#848e9e"),
 
 		Accent:        ui.Hex("#6b93ff"),
 		AccentHover:   ui.Hex("#82a3ff"),
@@ -128,10 +128,10 @@ func Light() Palette {
 		HairlineStrong:   ui.RGBA(0, 0, 0, 0.10),
 		HairlineTertiary: ui.RGBA(0, 0, 0, 0.14),
 
-		Ink:         ui.Hex("#1d1d1f"),
-		InkMuted:    ui.Hex("#6e6e78"),
-		InkSubtle:   ui.Hex("#8d8d97"),
-		InkTertiary: ui.Hex("#a3a3ad"),
+		Ink:         ui.Hex("#0f172a"),
+		InkMuted:    ui.Hex("#475569"),
+		InkSubtle:   ui.Hex("#596475"),
+		InkTertiary: ui.Hex("#64748b"),
 
 		Accent:        ui.Hex("#3b6cf6"),
 		AccentHover:   ui.Hex("#527ef7"),

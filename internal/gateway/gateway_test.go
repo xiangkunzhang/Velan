@@ -300,3 +300,92 @@ func TestGatewayHLSRewriteAndSegmentHeaders(t *testing.T) {
 		t.Fatalf("expected RouteCount == 0 after ResetCache, got %d", gw.Stats().RouteCount)
 	}
 }
+
+func TestGatewayBoundHeadersAndRefresh(t *testing.T) {
+	var cdnGotAuth, cdnGotReferer string
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnGotAuth = r.Header.Get("Authorization")
+		cdnGotReferer = r.Header.Get("Referer")
+		_, _ = w.Write([]byte("cdn-ok"))
+	}))
+	defer cdn.Close()
+
+	var authCalls int
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			if r.Header.Get("Authorization") != "Bearer secret" {
+				http.Error(w, "missing origin auth", http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, cdn.URL+"/file.mp4", http.StatusFound)
+		case "/expiring":
+			authCalls++
+			if r.Header.Get("Authorization") == "Bearer expired" {
+				http.Error(w, "expired", http.StatusUnauthorized)
+				return
+			}
+			if r.Header.Get("Authorization") == "Bearer fresh" {
+				_, _ = w.Write([]byte("refreshed-ok"))
+				return
+			}
+			http.Error(w, "bad token", http.StatusForbidden)
+		}
+	}))
+	defer origin.Close()
+
+	gw := startTestGateway(t)
+
+	// 1. Cross-origin redirect must strip Authorization while keeping Referer.
+	proxyRedirect, _, err := gw.RegisterStream(StreamSpec{
+		URL: origin.URL + "/redirect",
+		Headers: map[string]string{
+			"Authorization": "Bearer secret",
+			"Referer":       "https://origin.example.com/",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterStream redirect: %v", err)
+	}
+	resp, err := http.Get(proxyRedirect)
+	if err != nil {
+		t.Fatalf("GET redirect: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "cdn-ok" {
+		t.Fatalf("redirect body = %q, want cdn-ok", string(body))
+	}
+	if cdnGotAuth != "" {
+		t.Fatalf("cross-origin redirect leaked Authorization=%q", cdnGotAuth)
+	}
+	if cdnGotReferer != "https://origin.example.com/" {
+		t.Fatalf("expected Referer preserved, got %q", cdnGotReferer)
+	}
+
+	// 2. Refresh callback triggers once on 401 and succeeds on retry.
+	proxyExp, _, err := gw.RegisterStream(StreamSpec{
+		URL: origin.URL + "/expiring",
+		Headers: map[string]string{
+			"Authorization": "Bearer expired",
+		},
+		Refresh: func(ctx context.Context) (string, map[string]string, error) {
+			return origin.URL + "/expiring", map[string]string{"Authorization": "Bearer fresh"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterStream expiring: %v", err)
+	}
+	resp2, err := http.Get(proxyExp)
+	if err != nil {
+		t.Fatalf("GET expiring: %v", err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || string(body2) != "refreshed-ok" {
+		t.Fatalf("refresh status=%d body=%q, want 200 refreshed-ok", resp2.StatusCode, string(body2))
+	}
+	if authCalls != 2 {
+		t.Fatalf("authCalls = %d, want 2", authCalls)
+	}
+}

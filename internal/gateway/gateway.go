@@ -29,6 +29,9 @@ type Options struct {
 	HTTPClient *http.Client
 }
 
+// RefreshFunc re-resolves an expiring upstream media URL and its headers.
+type RefreshFunc func(ctx context.Context) (url string, headers map[string]string, err error)
+
 // StreamSpec describes an upstream media stream to proxy through the gateway.
 type StreamSpec struct {
 	URL         string
@@ -36,6 +39,7 @@ type StreamSpec struct {
 	ContentType string
 	RewriteHLS  bool
 	TTL         time.Duration
+	Refresh     RefreshFunc
 }
 
 // Stats reports live gateway metrics for diagnostics and status indicators.
@@ -51,6 +55,7 @@ type Stats struct {
 
 type registeredStream struct {
 	id        string
+	origin    string
 	spec      StreamSpec
 	createdAt time.Time
 }
@@ -99,6 +104,15 @@ func New(opts Options) *Gateway {
 		}
 		client = &http.Client{
 			Transport: transport,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("gateway: stopped after 10 redirects")
+				}
+				if len(via) > 0 && originOf(req.URL) != originOf(via[0].URL) {
+					stripCredentialHeaders(req.Header)
+				}
+				return nil
+			},
 		}
 	}
 
@@ -259,6 +273,7 @@ func (g *Gateway) RegisterStream(spec StreamSpec) (proxyURL string, routeID stri
 	g.routesMu.Lock()
 	g.routes[id] = registeredStream{
 		id:        id,
+		origin:    originOf(u),
 		spec:      spec,
 		createdAt: time.Now(),
 	}
@@ -311,18 +326,41 @@ func (g *Gateway) ResetCache() {
 	}
 }
 
-func (g *Gateway) lookupRoute(id string) (StreamSpec, bool) {
+func (g *Gateway) lookupRoute(id string) (registeredStream, bool) {
 	g.routesMu.RLock()
 	rt, ok := g.routes[id]
 	g.routesMu.RUnlock()
 	if !ok {
-		return StreamSpec{}, false
+		return registeredStream{}, false
 	}
 	if rt.spec.TTL > 0 && time.Since(rt.createdAt) > rt.spec.TTL {
 		g.UnregisterStream(id)
-		return StreamSpec{}, false
+		return registeredStream{}, false
 	}
-	return rt.spec, true
+	return rt, true
+}
+
+func (g *Gateway) updateRouteSpec(id, newURL string, newHeaders map[string]string) {
+	u, err := url.Parse(newURL)
+	if err != nil {
+		return
+	}
+	var hdrCopy map[string]string
+	if len(newHeaders) > 0 {
+		hdrCopy = make(map[string]string, len(newHeaders))
+		for k, v := range newHeaders {
+			hdrCopy[k] = v
+		}
+	}
+	g.routesMu.Lock()
+	if rt, ok := g.routes[id]; ok {
+		rt.spec.URL = newURL
+		rt.spec.Headers = hdrCopy
+		rt.origin = originOf(u)
+		rt.createdAt = time.Now()
+		g.routes[id] = rt
+	}
+	g.routesMu.Unlock()
 }
 
 func (g *Gateway) serveHTTP(w http.ResponseWriter, r *http.Request) {

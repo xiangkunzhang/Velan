@@ -104,3 +104,34 @@ func TestProbeGroupAndHideDeadChannels(t *testing.T) {
 		t.Fatalf("remaining channels = %+v, want only 活台", chs)
 	}
 }
+
+func TestProbeGroupPublishesResultsIncrementally(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m3u":
+			w.Write([]byte("#EXTM3U\n#EXTINF:-1 group-title=\"测活\",台1\nhttp://" + r.Host + "/s1.m3u8\n#EXTINF:-1 group-title=\"测活\",台2\nhttp://" + r.Host + "/s2.m3u8\n"))
+		case "/s1.m3u8":
+			w.Write([]byte("#EXTM3U\n#EXTINF:6,\nseg.ts\n"))
+		case "/s2.m3u8":
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(t.TempDir(), []Subscription{{ID: "s1", Name: "s1", URL: srv.URL + "/m3u", Enabled: true}})
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	seenIncremental := false
+	mgr.ProbeGroup(context.Background(), "测活", 1, func(done, total int) {
+		if done == 1 && total == 2 {
+			if len(mgr.ProbeResults()) == 1 {
+				seenIncremental = true
+			}
+		}
+	})
+	if !seenIncremental {
+		t.Fatal("expected ProbeResults to be populated incrementally on first channel completion")
+	}
+}

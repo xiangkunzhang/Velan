@@ -22,13 +22,34 @@ func (a *App) initLocalIndex() {
 		return
 	}
 	a.localIndex = db
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if libs, err := db.ListLibraries(ctx); err == nil {
+		a.localLibState.Libraries = libs
+	}
 }
 
-func (a *App) renderLocalLibRoute(c *ui.Context) {
+func (a *App) renderLocalLibManageRoute(c *ui.Context) {
 	if len(a.localLibState.Libraries) == 0 && !a.localLibState.Loading && a.localIndex != nil && a.localLibState.Err == "" {
-		a.loadLocalLibView(a.localLibState.ActiveLibID)
+		a.loadLocalLibView("")
+	}
+	locallib.ManagePage(c, &a.localLibState, a.localLibActions())
+}
+
+func (a *App) renderLocalLibBrowseRoute(c *ui.Context, libID string) {
+	if !a.localLibState.Loading && (a.localLibState.ActiveLibID != libID || len(a.localLibState.Libraries) == 0 && a.localLibState.Err == "") {
+		a.loadLocalLibView(libID)
 	}
 	locallib.Page(c, &a.localLibState, a.img, a.localLibActions())
+}
+
+func (a *App) localLibTitle(libID string) string {
+	for _, lb := range a.localLibState.Libraries {
+		if lb.ID == libID && lb.Name != "" {
+			return lb.Name
+		}
+	}
+	return "本地媒体库"
 }
 
 func (a *App) localLibActions() locallib.Actions {
@@ -82,9 +103,19 @@ func (a *App) localLibActions() locallib.Actions {
 			a.loadLocalLibView(st.ActiveLibID)
 		},
 		OnLoadMore:  a.loadMoreLocalLibItems,
-		OnScan:      func() { a.scanLocalLibs(st.ActiveLibID) },
+		OnScan:      func() { a.scanLocalLibs("") },
 		OnRemoveLib: a.removeActiveLocalLib,
-		OnOpenItem:  a.openLocalLibItem,
+		OnBrowseLib: func(libID string) {
+			a.localLibState.ActiveGenre = ""
+			a.localLibState.ActiveYear = 0
+			a.loadLocalLibView(libID)
+			a.router.Push(RouteLocalLib + "/" + libID)
+		},
+		OnScanLib: func(libID string) { a.scanLocalLibs(libID) },
+		OnRemoveLibByID: func(libID string) {
+			a.removeLocalLibByID(libID)
+		},
+		OnOpenItem: a.openLocalLibItem,
 		OnOpenAdd: func() {
 			st.AddOpen = true
 			st.AddName = ""
@@ -276,20 +307,26 @@ func (a *App) scanLocalLibs(libID string) {
 }
 
 func (a *App) removeActiveLocalLib() {
+	a.removeLocalLibByID(a.localLibState.ActiveLibID)
+}
+
+func (a *App) removeLocalLibByID(libID string) {
 	st := &a.localLibState
-	if a.localIndex == nil || st.ActiveLibID == "" {
+	if a.localIndex == nil || libID == "" {
 		return
 	}
-	id := st.ActiveLibID
 	safego.Go("ll-remove", a.logger.Printf, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = a.localIndex.RemoveLibrary(ctx, id)
+		_ = a.localIndex.RemoveLibrary(ctx, libID)
 		a.update(func() {
 			st.ActiveGenre = ""
 			st.ActiveYear = 0
+			if st.ActiveLibID == libID {
+				st.ActiveLibID = ""
+			}
 			st.Notice = "已移除本地媒体库"
-			a.loadLocalLibView("")
+			a.loadLocalLibView(st.ActiveLibID)
 		})
 	})
 }

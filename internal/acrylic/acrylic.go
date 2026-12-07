@@ -106,7 +106,7 @@ func SetAppearance(mode string) {
 // GroundVeil 是窗口底那层主题色薄纱的不透明度。材质最亮（正午的白墙）也要
 // 把侧栏的次要文字压在 4.5:1 以上：材质跟的是系统外观，不是应用里固定的
 // 深 / 浅色，不能把底色整个交给它。
-const GroundVeil = 0.65
+const GroundVeil = 0.85
 
 // GroundColor 是窗口底这一帧的颜色：有材质时是薄纱，没有材质时实铺。
 func GroundColor(p Palette, vibrancy bool) ui.Color {

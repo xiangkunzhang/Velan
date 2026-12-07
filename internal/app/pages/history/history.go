@@ -58,9 +58,9 @@ func Page(c *ui.Context, h *core.History, st *State, act Actions) {
 						targetBg = pal.Acrylic.Selection
 						col = pal.Acrylic.Accent
 					} else if btn.Hovered() {
-						targetBg = pal.WashHover
+						targetBg = pal.WashHover // Ghost：静息透明，悬停只上到最轻一级
 					}
-					btn.Background(btn.AnimateColor("bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+					btn.Background(btn.AnimateColor("bg", targetBg, ui.Animation{Duration: theme.HoverAnimDuration}))
 					btn.Children(func() {
 						ui.Box(c).Fill().Center().Children(func() {
 							ui.Text(c, tab.Label).FontSize(12).FontWeight(500).TextColor(col)
@@ -121,7 +121,7 @@ func renderGroup(c *ui.Context, pal theme.Palette, title string, records []core.
 	if len(records) == 0 {
 		return
 	}
-	ui.Column(c.Key("hist-grp-"+title)).FillWidth().Gap(8).Children(func() {
+	ui.Column(c.Key("hist-grp-" + title)).FillWidth().Gap(8).Children(func() {
 		ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.TextMuted)
 		for i, rec := range records {
 			renderRecordCard(c, pal, i, rec, act)
@@ -136,9 +136,9 @@ func renderRecordCard(c *ui.Context, pal theme.Palette, idx int, rec core.WatchR
 		Border(1, pal.Border).AlignItems(ui.Center).Gap(14).Cursor(ui.CursorPointer)
 	targetBg := ui.Transparent
 	if card.Hovered() {
-		targetBg = pal.WashHover
+		targetBg = pal.WashHover // Ghost：静息透明，悬停只上到最轻一级
 	}
-	card.Background(card.AnimateColor("bg", targetBg, ui.Animation{Duration: 120 * time.Millisecond}))
+	card.Background(card.AnimateColor("bg", targetBg, ui.Animation{Duration: theme.HoverAnimDuration}))
 
 	card.Children(func() {
 		// Left 44x60 thumbnail / icon well
@@ -183,11 +183,8 @@ func renderRecordCard(c *ui.Context, pal theme.Palette, idx int, rec core.WatchR
 			}
 			delBtn := ui.ButtonBase(c.Key("hist-del-"+key)).
 				Size(30, 30).Radius(8).Border(1, pal.Border).Cursor(ui.CursorPointer).Tooltip("删除记录")
-			delBg := pal.WashChip
-			if delBtn.Hovered() {
-				delBg = pal.WashHover
-			}
-			delBtn.Background(delBtn.AnimateColor("bg", delBg, ui.Animation{Duration: 120 * time.Millisecond}))
+			delBtn.Background(delBtn.AnimateColor("bg", theme.FilledSurface(pal, delBtn.Hovered()),
+				ui.Animation{Duration: theme.HoverAnimDuration}))
 			delBtn.Children(func() {
 				ui.Box(c).Fill().Center().Children(func() {
 					ui.Icon(c, theme.IconTrash).Size(14, 14).TextColor(pal.TextMuted)

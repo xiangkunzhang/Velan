@@ -85,7 +85,7 @@ func TestAcrylicLayersUseWashes(t *testing.T) {
 						return true
 					}
 					what = paletteVar + "." + n.Sel.Name
-					fix = "面板 / 条带不铺底；控件静息 WashChip（幽灵控件透明）、悬停 WashHover、选中与按下 WashSelected"
+					fix = "面板 / 条带不铺底；Ghost 静息透明、悬停 WashHover；Filled 静息 WashChip、悬停 WashSelected；按下 / 选中 WashSelected"
 				case *ast.CallExpr:
 					var b bytes.Buffer
 					_ = printer.Fprint(&b, fset, n.Fun)

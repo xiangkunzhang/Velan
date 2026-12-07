@@ -33,8 +33,8 @@ const PaletteVar = "pal"
 // OpaqueFields are the palette fields that hold an opaque layer color. They
 // are legal as the ground of exactly one layer and illegal as a fill.
 var OpaqueFields = map[string]string{
-	"Surface":       "面板 / 条带不铺底；控件静息 WashChip（幽灵控件透明）、悬停 WashHover、选中与按下 WashSelected",
-	"SurfaceHover":  "悬停用 WashHover",
+	"Surface":       "面板 / 条带不铺底；Ghost 静息透明、悬停 WashHover；Filled 静息 WashChip、悬停 WashSelected；按下 / 选中 WashSelected",
+	"SurfaceHover":  "Ghost 悬停用 WashHover；Filled 悬停跳 WashSelected（别退回更轻的一级）",
 	"SurfaceActive": "按下 / 选中用 WashSelected",
 	"BgCanvas":      "窗口底是 acrylic.Ground，不是实铺的画布",
 	"BgSidebar":     "侧栏直接坐在窗口底上，不铺底",
@@ -57,12 +57,12 @@ var AcrylicOpaqueFields = map[string]string{
 // SkinnedWidgets are the framework widgets that carry their own opaque face.
 // The value says what to use instead.
 var SkinnedWidgets = map[string]string{
-	"ui.Button":      "用 theme.SecondaryButton / theme.PrimaryButton",
-	"ui.SearchField": "用 theme.SearchField",
-	"ui.Segmented":   "用 theme.SegmentedText",
-	"ui.Checkbox":    "用 theme.Checkbox（框架那颗未勾选时铺 t.Background，不透明）",
-	"ui.Radio":       "用 theme.Checkbox / theme.ChoiceButton",
-	"ui.Split":       "用 theme.Splitter",
+	"ui.Button":        "用 theme.SecondaryButton / theme.PrimaryButton",
+	"ui.SearchField":   "用 theme.SearchField",
+	"ui.Segmented":     "用 theme.SegmentedText",
+	"ui.Checkbox":      "用 theme.Checkbox（框架那颗未勾选时铺 t.Background，不透明）",
+	"ui.Radio":         "用 theme.Checkbox / theme.ChoiceButton",
+	"ui.Split":         "用 theme.Splitter",
 	"ui.SplitVertical": "用 theme.Splitter",
 }
 

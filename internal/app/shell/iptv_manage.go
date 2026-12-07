@@ -81,6 +81,7 @@ func (a *App) probeIPTVGroup() {
 			a.update(func() {
 				a.iptvList.ProbeDone = done
 				a.iptvList.ProbeTotal = total
+				a.syncIPTVListFromManager()
 			})
 		})
 		a.update(func() {
@@ -263,10 +264,11 @@ func (a *App) iptvGroupsModal(c *ui.Context, pal theme.Palette) {
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
 						for _, g := range groups {
 							display := g
-							if rn := ov.GroupRenames[g]; rn != "" {
+							rn := ov.GroupRenames[g]
+							if rn != "" {
 								display = rn + "（原:" + g + "）"
 							}
-							hidden := ov.HiddenGroups[display] || ov.HiddenGroups[g]
+							hidden := ov.HiddenGroups[g] || (rn != "" && ov.HiddenGroups[rn])
 							ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Background(pal.WashChip).AlignItems(ui.Center).Gap(8).Children(func() {
 								ui.Text(c, display).FontSize(13).TextColor(pal.Text).Grow(1).SingleLine()
 								if theme.SecondaryButton(c, "iptv-grp-up-"+g, pal, nil, "↑") {

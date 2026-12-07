@@ -121,11 +121,8 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Height(theme.TitleBarHeight+6).
 			Padding(6, rightPad, 0, 20).AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
 			b := ui.ButtonBase(c.Key("dt-back")).Height(30).Padding(0, 10).Radius(7).Cursor(ui.CursorPointer)
-			if b.Hovered() {
-				b.Background(pal.WashHover)
-			} else {
-				b.Background(pal.WashChip)
-			}
+			b.Background(b.AnimateColor("bg", theme.FilledSurface(pal, b.Hovered()),
+				ui.Animation{Duration: theme.HoverAnimDuration}))
 			b.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					ui.Icon(c, theme.IconBack).Size(15, 15).TextColor(pal.Text)
@@ -137,11 +134,8 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 			}
 			if act.OnGoHome != nil {
 				hb := ui.ButtonBase(c.Key("dt-home")).Height(30).Padding(0, 10).Radius(7).Cursor(ui.CursorPointer)
-				if hb.Hovered() {
-					hb.Background(pal.WashHover)
-				} else {
-					hb.Background(pal.WashChip)
-				}
+				hb.Background(hb.AnimateColor("bg", theme.FilledSurface(pal, hb.Hovered()),
+					ui.Animation{Duration: theme.HoverAnimDuration}))
 				hb.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Icon(c, theme.IconHome).Size(14, 14).TextColor(pal.Text)
@@ -223,11 +217,8 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 									}
 									if act.OnSelectTag != nil {
 										tb := ui.ButtonBase(c.Key("dt-tag-"+tg)).Padding(3, 8).Radius(6).Cursor(ui.CursorPointer)
-										if tb.Hovered() {
-											tb.Background(pal.WashHover)
-										} else {
-											tb.Background(pal.WashChip)
-										}
+										tb.Background(tb.AnimateColor("bg", theme.FilledSurface(pal, tb.Hovered()),
+											ui.Animation{Duration: theme.HoverAnimDuration}))
 										tb.Children(func() {
 											ui.Text(c, tg).FontSize(11.5).TextColor(pal.TextBody)
 										})
@@ -269,11 +260,8 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 								favLabel = "★ 已收藏"
 							}
 							fb := ui.ButtonBase(c.Key("dt-fav")).Height(32).Padding(0, 14).Radius(8).Cursor(ui.CursorPointer)
-							if fb.Hovered() {
-								fb.Background(pal.WashHover)
-							} else {
-								fb.Background(pal.WashChip)
-							}
+							fb.Background(fb.AnimateColor("bg", theme.FilledSurface(pal, fb.Hovered()),
+								ui.Animation{Duration: theme.HoverAnimDuration}))
 							fb.Children(func() {
 								ui.Row(c).Fill().Center().Children(func() {
 									ui.Text(c, favLabel).FontSize(13).TextColor(pal.Text)
@@ -358,11 +346,8 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 									}
 									pb := ui.ButtonBase(c.Key(fmt.Sprintf("dt-person-%d", i))).
 										Height(28).Padding(0, 12).Radius(14).Cursor(ui.CursorPointer)
-									if pb.Hovered() {
-										pb.Background(pal.WashHover)
-									} else {
-										pb.Background(pal.WashChip)
-									}
+									pb.Background(pb.AnimateColor("bg", theme.FilledSurface(pal, pb.Hovered()),
+										ui.Animation{Duration: theme.HoverAnimDuration}))
 									pb.Children(func() {
 										ui.Box(c).Fill().Center().Children(func() {
 											ui.Text(c, lbl).FontSize(12).TextColor(pal.Text)
@@ -394,10 +379,9 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 									sb.Background(pal.Acrylic.Selection)
 								case !se.Playable:
 									sb.Background(pal.SurfaceDisabled).Disabled(true).Tooltip("即将上线")
-								case sb.Hovered():
-									sb.Background(pal.WashHover)
 								default:
-									sb.Background(pal.WashChip)
+									sb.Background(sb.AnimateColor("bg", theme.FilledSurface(pal, sb.Hovered()),
+										ui.Animation{Duration: theme.HoverAnimDuration}))
 								}
 								sb.Children(func() {
 									ui.Box(c).Fill().Center().Children(func() {
@@ -440,10 +424,9 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 									if active {
 										rb.Background(pal.Acrylic.Selection)
 										col = pal.Acrylic.Accent
-									} else if rb.Hovered() {
-										rb.Background(pal.WashHover)
 									} else {
-										rb.Background(pal.WashChip)
+										rb.Background(rb.AnimateColor("bg", theme.FilledSurface(pal, rb.Hovered()),
+											ui.Animation{Duration: theme.HoverAnimDuration}))
 									}
 									rb.Children(func() {
 										ui.Textf(c, "%d–%d", lo, hi).FontSize(12).TextColor(col).FontFeatures("tnum")
@@ -480,10 +463,9 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 									if idx+1 == resumeEp {
 										eb.Background(pal.Acrylic.Selection)
 										col = pal.Acrylic.Accent
-									} else if eb.Hovered() {
-										eb.Background(pal.WashHover)
 									} else {
-										eb.Background(pal.WashChip)
+										eb.Background(eb.AnimateColor("bg", theme.FilledSurface(pal, eb.Hovered()),
+											ui.Animation{Duration: theme.HoverAnimDuration}))
 									}
 									eb.Children(func() {
 										ui.Box(c).Fill().Center().Children(func() {
@@ -547,29 +529,29 @@ func Page(c *ui.Context, st *State, img *imageloader.Loader, isFav bool, resumeE
 				Border(1, pal.Acrylic.HairlineStrong),
 			pal.Acrylic,
 		).Children(func() {
-				anchorBtn := func(key, label, target string) {
-					ab := ui.ButtonBase(c.Key(key)).Padding(4, 8).Radius(6).Cursor(ui.CursorPointer)
-					if ab.Hovered() {
-						ab.Background(pal.WashHover)
-					}
-					ab.Children(func() {
-						ui.Text(c, label).FontSize(11).TextColor(pal.TextBody)
-					})
-					if ab.Clicked() {
-						st.PendingAnchor = target
-					}
+			anchorBtn := func(key, label, target string) {
+				ab := ui.ButtonBase(c.Key(key)).Padding(4, 8).Radius(6).Cursor(ui.CursorPointer)
+				if ab.Hovered() {
+					ab.Background(pal.WashHover)
 				}
-				anchorBtn("anc-top", "简介", "top")
-				if st.Detail != nil && len(st.Detail.Episodes) > 0 {
-					anchorBtn("anc-eps", "选集", "episodes")
+				ab.Children(func() {
+					ui.Text(c, label).FontSize(11).TextColor(pal.TextBody)
+				})
+				if ab.Clicked() {
+					st.PendingAnchor = target
 				}
-				if len(st.Related) > 0 {
-					anchorBtn("anc-rel", "推荐", "related")
-				}
-				if !strings.HasPrefix(st.Item.Ref.Source, "mediaserver:") {
-					anchorBtn("anc-cmt", "评论", "comments")
-				}
-			})
+			}
+			anchorBtn("anc-top", "简介", "top")
+			if st.Detail != nil && len(st.Detail.Episodes) > 0 {
+				anchorBtn("anc-eps", "选集", "episodes")
+			}
+			if len(st.Related) > 0 {
+				anchorBtn("anc-rel", "推荐", "related")
+			}
+			if !strings.HasPrefix(st.Item.Ref.Source, "mediaserver:") {
+				anchorBtn("anc-cmt", "评论", "comments")
+			}
+		})
 	})
 }
 
@@ -784,10 +766,9 @@ func chipBtn(c *ui.Context, pal theme.Palette, key, label string, active bool, o
 	switch {
 	case active:
 		b.Background(pal.Acrylic.Selection)
-	case b.Hovered():
-		b.Background(pal.WashHover)
 	default:
-		b.Background(pal.WashChip)
+		b.Background(b.AnimateColor("bg", theme.FilledSurface(pal, b.Hovered()),
+			ui.Animation{Duration: theme.HoverAnimDuration}))
 	}
 	b.Children(func() {
 		col := pal.Text

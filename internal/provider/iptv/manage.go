@@ -144,9 +144,13 @@ func (m *Manager) ToggleGroupHidden(group string) bool {
 func (m *Manager) MoveGroup(group string, delta int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	target := group
+	if rn := m.overrides.GroupRenames[group]; rn != "" {
+		target = rn
+	}
 	order := append([]string(nil), m.groups...)
 	for i, g := range order {
-		if g == group {
+		if g == target {
 			j := i + delta
 			if j >= 0 && j < len(order) {
 				order[i], order[j] = order[j], order[i]
@@ -275,10 +279,11 @@ func (m *Manager) applyOverridesLocked() {
 				ch.Group = ed.Group
 			}
 		}
+		origGroup := ch.Group
 		if rn, ok := m.overrides.GroupRenames[ch.Group]; ok && rn != "" {
 			ch.Group = rn
 		}
-		if m.overrides.HiddenGroups[ch.Group] {
+		if m.overrides.HiddenGroups[origGroup] || m.overrides.HiddenGroups[ch.Group] {
 			continue
 		}
 		ch.Number = len(out) + 1
@@ -349,10 +354,27 @@ func (m *Manager) ProbeGroup(ctx context.Context, group string, workers int, onP
 				if ctx.Err() != nil {
 					return
 				}
-				res := probeChannel(ctx, probeClient, ch)
+				res, perLine := probeChannel(ctx, probeClient, ch)
 				mu.Lock()
 				results[ch.ID] = res
 				mu.Unlock()
+
+				// Publish each channel's probe result immediately so the UI
+				// can display availability as channels complete rather than
+				// waiting for the entire group to finish.
+				m.mu.Lock()
+				if m.probeResults == nil {
+					m.probeResults = make(map[string]ProbeResult)
+				}
+				if m.lineProbes == nil {
+					m.lineProbes = make(map[string]ProbeResult)
+				}
+				m.probeResults[ch.ID] = res
+				for lk, lr := range perLine {
+					m.lineProbes[ch.ID+"\x00"+lk] = lr
+				}
+				m.mu.Unlock()
+
 				d := int(done.Add(1))
 				if onProgress != nil {
 					onProgress(d, total)
@@ -361,31 +383,33 @@ func (m *Manager) ProbeGroup(ctx context.Context, group string, workers int, onP
 		}()
 	}
 	wg.Wait()
-
-	m.mu.Lock()
-	if m.probeResults == nil {
-		m.probeResults = make(map[string]ProbeResult)
-	}
-	for id, res := range results {
-		m.probeResults[id] = res
-	}
-	m.mu.Unlock()
 	return results
 }
 
-func probeChannel(ctx context.Context, cl *http.Client, ch Channel) ProbeResult {
+func probeChannel(ctx context.Context, cl *http.Client, ch Channel) (ProbeResult, map[string]ProbeResult) {
+	perLine := make(map[string]ProbeResult, len(ch.Lines))
 	if len(ch.Lines) == 0 {
-		return ProbeResult{Alive: false, Err: "无可用线路", CheckedAt: time.Now()}
+		return ProbeResult{Alive: false, Err: "无可用线路", CheckedAt: time.Now()}, perLine
 	}
-	var last ProbeResult
+	var bestAlive ProbeResult
+	var hasAlive bool
+	var lastFail ProbeResult
 	for _, ln := range ch.Lines {
 		res := probeOneLine(ctx, cl, ln.URL)
+		perLine[ln.ID] = res
 		if res.Alive {
-			return res
+			if !hasAlive || res.LatencyMS < bestAlive.LatencyMS {
+				bestAlive = res
+				hasAlive = true
+			}
+		} else {
+			lastFail = res
 		}
-		last = res
 	}
-	return last
+	if hasAlive {
+		return bestAlive, perLine
+	}
+	return lastFail, perLine
 }
 
 func probeOneLine(ctx context.Context, cl *http.Client, rawURL string) ProbeResult {

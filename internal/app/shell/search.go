@@ -17,10 +17,6 @@ import (
 	"github.com/xiangkunzhang/Velan/internal/provider/iptv"
 	"github.com/xiangkunzhang/Velan/internal/provider/local"
 	msconfig "github.com/xiangkunzhang/Velan/internal/provider/mediaserver"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/alist"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/fnos"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/jfemby"
-	"github.com/xiangkunzhang/Velan/internal/provider/mediaserver/webdav"
 )
 
 func (a *App) renderSearchRoute(c *ui.Context) {
@@ -30,9 +26,12 @@ func (a *App) renderSearchRoute(c *ui.Context) {
 			if hitIdx < 0 || hitIdx >= len(work.Hits) {
 				return
 			}
+			a.altSources = append([]core.SourceHit(nil), work.Hits...)
 			a.openSearchHit(work.Hits[hitIdx])
 		},
-		OnPlayHit: func(_ core.AggregatedWork, hit core.SourceHit) {
+		OnPlayHit: func(work core.AggregatedWork, hit core.SourceHit) {
+			a.altSources = append([]core.SourceHit(nil), work.Hits...)
+			a.beginRouteWalk(false)
 			a.playSearchHit(hit)
 		},
 	})
@@ -152,89 +151,29 @@ func (a *App) runAggregateSearch(query string) {
 		})
 	}
 
-	// 4. Emby / Jellyfin servers
+	// 4. Emby / Jellyfin servers (capability-probed MediaSource)
 	for _, srv := range a.servers {
-		s := srv
-		cl := jfemby.NewClient(s)
-		adapters = append(adapters, core.SearchAdapter{
-			SourceID:   s.SourceID(),
-			SourceName: s.Name,
-			Badge:      s.Name,
-			Search: func(ctx context.Context, k string) ([]core.Item, error) {
-				res, err := cl.Items(ctx, jfemby.ItemQueryOpts{
-					Recursive:        true,
-					IncludeItemTypes: "Movie,Series,Episode,Audio,MusicAlbum",
-					SearchTerm:       k,
-					Limit:            25,
-				})
-				if err != nil {
-					return nil, err
-				}
-				out := make([]core.Item, 0, len(res.Items))
-				for _, d := range res.Items {
-					out = append(out, cl.ToCoreItem(d))
-				}
-				return out, nil
-			},
-		})
+		if ad, ok := core.ToSearchAdapter(msconfig.OpenJFEmbySource(srv), srv.Name); ok {
+			adapters = append(adapters, ad)
+		}
 	}
 
-	// 5. fnOS / Alist / WebDAV online libraries
+	// 5. fnOS / Alist / WebDAV online libraries (capability-probed MediaSource)
 	for _, srv := range a.onlineLibs {
-		s := srv
-		srcID, base, user, pass, tok := a.onlineLibClientConfig(s)
-		adapters = append(adapters, core.SearchAdapter{
-			SourceID:   srcID,
-			SourceName: s.Name,
-			Badge:      s.Name + " · " + strings.ToUpper(string(s.Kind)),
-			Search: func(ctx context.Context, k string) ([]core.Item, error) {
-				switch s.Kind {
-				case msconfig.KindFnOS:
-					cl, err := fnos.New(fnos.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-					if err != nil {
-						return nil, err
-					}
-					if tok == "" && (user != "" || pass != "") {
-						_ = cl.Login(ctx)
-					}
-					return cl.Search(ctx, k)
-				case msconfig.KindAlist:
-					cl, err := alist.New(alist.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-					if err != nil {
-						return nil, err
-					}
-					if tok == "" && (user != "" || pass != "") {
-						_ = cl.Login(ctx)
-					}
-					return cl.Search(ctx, k)
-				case msconfig.KindWebDAV:
-					cl, err := webdav.New(webdav.Config{SourceID: srcID, BaseURL: base, Username: user, Password: pass, Token: tok})
-					if err != nil {
-						return nil, err
-					}
-					items, err := cl.Browse(ctx, "/")
-					if err != nil {
-						return nil, err
-					}
-					low := strings.ToLower(k)
-					var out []core.Item
-					for _, it := range items {
-						if strings.Contains(strings.ToLower(it.Title), low) {
-							out = append(out, it)
-						}
-					}
-					return out, nil
-				default:
-					return nil, nil
-				}
-			},
-		})
+		src, err := a.openOnlineSource(srv)
+		if err != nil {
+			continue
+		}
+		badge := srv.Name + " · " + strings.ToUpper(string(srv.Kind))
+		if ad, ok := core.ToSearchAdapter(src, badge); ok {
+			adapters = append(adapters, ad)
+		}
 	}
 
 	safego.Go("aggregate-search", a.logger.Printf, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		works := core.AggregateSearch(ctx, kw, adapters)
+		works := core.AggregateSearchWithCache(ctx, kw, adapters, a.searchCache)
 		a.update(func() {
 			if a.searchGen != gen {
 				return
@@ -329,11 +268,9 @@ func (a *App) cmdBarModal(c *ui.Context) {
 
 func (a *App) renderCmdRow(c *ui.Context, pal theme.Palette, key string, icon *ui.SVG, label, hint, shortcut string, onClick func()) {
 	row := ui.Row(c.Key(key)).FillWidth().Padding(8, 10).Radius(8).AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer)
-	if row.Hovered() {
-		row.Background(pal.WashHover)
-	} else {
-		row.Background(pal.WashChip)
-	}
+	// 实底行：静息 WashChip、悬停 WashSelected，别退回更轻的 WashHover。
+	row.Background(row.AnimateColor("bg", theme.FilledSurface(pal, row.Hovered()),
+		ui.Animation{Duration: theme.HoverAnimDuration}))
 	if row.Clicked() && onClick != nil {
 		onClick()
 	}
